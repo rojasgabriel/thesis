@@ -34,8 +34,6 @@ trial change the choice.
   `N_BOOTSTRAPS`); with one session, over trials.
 - Figure: a gray line for each mouse (its marker at the end of the line) and
   the black mean of the mice.
-- A train longer than 1 s (it repeats each second; 7 early sessions of
-  GRB068) enters the kernel with the flashes of its first second.
 
 Writes `figures/behavior/psychophysics.svg` and `results/behavior/psychophysics.json`
 (`psychophysics_recorded.*` with `--recorded`).
@@ -77,7 +75,6 @@ from thesis.plotting import (
 
 OUT = Path("results/behavior")
 SLOT_S = 0.04
-SLOTS = 25
 KERNEL_BINS = 6  # bins of 4 slots over slots 1-24
 N_BOOTSTRAPS = 1000
 HISTORY_LIMIT = 3.0  # display limit of the history weights (log-odds)
@@ -91,9 +88,7 @@ def slot_counts(trials) -> np.ndarray:
         slots = np.round(flashes / SLOT_S).astype(int)
         if np.abs(flashes / SLOT_S - slots).max() > 0.25:
             raise ValueError("A flash is off the 40-ms slot grid.")
-        # A train that repeats after 1 s (7 early sessions of GRB068, about
-        # 31 s long) counts with its first second: every second is the same.
-        slots = slots[(slots > 0) & (slots < SLOTS)]
+        slots = slots[slots > 0]
         np.add.at(counts[row], (slots - 1) // 4, 1)
     return counts
 

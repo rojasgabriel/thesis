@@ -47,7 +47,8 @@ the behavior figures.
 Trials: visual (flashes only) and multisensory (flashes and clicks at the same
 rate; `stim_events` holds the flash times), in `MODALITIES`; auditory-only
 trials are left out. The column `modality` says which. Completed (no early withdrawal) with a left or right choice, with a full
-`STIM_S` train. The previous side and outcome
+`STIM_S` train. Sessions in which a train repeats each second past `STIM_S`
+(GRB068 until 2026-08-28, about 31 s) are out (Gabriel, 2026-11-27). The previous side and outcome
 are taken before this filter (the trial just before, of any kind).
 
 Times are from the Bpod clock: the flash times (`stim_events`) count from
@@ -163,6 +164,10 @@ def task_trials(subject: str, recorded: bool = False) -> pd.DataFrame:
         used &= table["session_name"].isin(ephys)
     used &= table["setting_modalities"].astype(str).isin(MODALITIES)
     trials = table[used].copy()
+    # A session with a train that repeats past STIM_S is out (see the docstring).
+    span = trials["stim_events"].map(lambda e: max(e) - min(e))
+    long = trials.loc[span >= STIM_S, "session_name"].unique()
+    trials = trials[~trials["session_name"].isin(long)].copy()
     if not np.allclose(trials["category_boundary"], CATEGORY_BOUNDARY_HZ):
         raise ValueError(f"{subject}: a boundary is not {CATEGORY_BOUNDARY_HZ} Hz.")
     by_session = trials.groupby("session_name")
