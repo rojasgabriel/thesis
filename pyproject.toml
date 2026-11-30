@@ -7,7 +7,7 @@ name = "thesis"
 version = "0.1.0"
 description = "Behavior and electrophysiology analyses for my Churchland Lab thesis"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "damn",
     "datajoint>=0.14.8,<0.15",
