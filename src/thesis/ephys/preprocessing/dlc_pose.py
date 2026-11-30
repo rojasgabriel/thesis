@@ -21,9 +21,10 @@ environment `--env`. The command submits one Slurm job with one GPU and
 returns; the job analyzes all frames of the video.
 
 A body part that is hidden gets a low likelihood, not a missing value. Drop
-positions below a likelihood threshold (0.6 is the DeepLabCut default) before
-any analysis. The rows are video frames: use the frame times of the session to
-put them on the clock of the recording.
+positions with a likelihood below 0.4 before any analysis (chosen on
+hand-marked held-out grooming frames; the DeepLabCut default of 0.6 drops most
+correct nose positions during grooming). The rows are video frames: use the
+frame times of the session to put them on the clock of the recording.
 
     uv run dlc-pose GRB064 20260916_132939
     uv run dlc-pose /path/to/BottomView.avi --out results/dlc --labeled-video
