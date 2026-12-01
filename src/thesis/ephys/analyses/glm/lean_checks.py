@@ -112,6 +112,10 @@ GAP_KEYS = (1, 2, 3, 4, 5, 6, 7, np.inf)  # 40-ms slots; 7 = 280 ms or more
 SHORT, LONG = 2, 7  # 80 ms against 280 ms or more
 CENTERS_MS = 1000 * CENTERS_S
 SOURCES = (("observed", OBSERVED_COLOR), ("model", MODEL_COLOR))
+# The y axis of the all-units panels of a (and of the high/low-rate panel,
+# which shares it): the same in every model, so that the models can be put side
+# by side; set to hold the curves of M0 to M3.
+FIRST_FLASH_ALL_Y_LIMITS = (0.3, 2.8)
 
 
 def block(values, width):
@@ -404,6 +408,8 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                     line.set_linestyle(style)
                     line.set_linewidth(1.4)
             axes[2].sharey(axes[0])
+            if key == EVENTS[0]:
+                axes[0].set_ylim(FIRST_FLASH_ALL_Y_LIMITS)
             axes[2].set_title(
                 "all units: high rate (solid), low rate (dashed)", fontsize=8
             )
