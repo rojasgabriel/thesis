@@ -824,6 +824,7 @@ def fit_models(
     selected_video_components = max(
         VIDEO_COMPONENT_COUNTS,
         key=lambda count: mean_validation_deviance[str(count)],
+        default=0,  # a design with no video (`lean.py`)
     )
     summary = {
         "unit_set": unit_set,

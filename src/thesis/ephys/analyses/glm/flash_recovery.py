@@ -79,15 +79,12 @@ def recovery(gap, A, c, tau):
     return A * (1 - c * np.exp(-np.asarray(gap, dtype=float) / tau))
 
 
-def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarray]:
-    """Return the median gap of each group (s) and the peak of each unit (unit, group)."""
-    root = OUT / session
-    subject, stamp = session.split("_", 1)
-    table = fetch_unit_table(subject, stamp, 1, 0, include_metrics=False).set_index(
-        "unit_id"
-    )
-    prepared = dmat._load_windows(root / "stimulus_windows_me.npz")
-    trials = dmat._load_selected_trials(prepared)
+def flash_windows(prepared, trials, after_exit: bool = False) -> tuple[dict, dict]:
+    """Return the grid rows of the window of each flash and its gap, by gap group.
+
+    The flashes before the center exit, or with `after_exit` the flashes at or
+    after it. The rows index the flat 1-ms grid of the GLM (trial, bin).
+    """
     n_bins = len(prepared["relative_centers"])
     valid = dmat._valid_bin_mask(prepared)
     rows_valid = valid.reshape(len(trials), -1)
@@ -96,7 +93,7 @@ def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarra
         times = np.asarray(trial["stim_pulse_times_s"], dtype=float)
         gaps = np.diff(times, prepend=-np.inf)
         for time, gap in zip(times, gaps, strict=True):
-            if time >= trial["center_exit_s"]:
+            if (time >= trial["center_exit_s"]) != after_exit:
                 continue
             start = time - prepared["alignments"][row] - prepared["relative_centers"][0]
             columns = int(np.rint(start / dmat.BINWIDTH_S)) + LAGS_MS
@@ -108,6 +105,20 @@ def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarra
             key = min(slots, LONGEST_GROUP) if np.isfinite(slots) else np.inf
             windows.setdefault(key, []).append(row * n_bins + columns)
             gaps_of.setdefault(key, []).append(gap if np.isfinite(gap) else FIRST_GAP_S)
+    return windows, gaps_of
+
+
+def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Return the median gap of each group (s) and the peak of each unit (unit, group)."""
+    root = OUT / session
+    subject, stamp = session.split("_", 1)
+    table = fetch_unit_table(subject, stamp, 1, 0, include_metrics=False).set_index(
+        "unit_id"
+    )
+    prepared = dmat._load_windows(root / "stimulus_windows_me.npz")
+    trials = dmat._load_selected_trials(prepared)
+    valid = dmat._valid_bin_mask(prepared)
+    windows, gaps_of = flash_windows(prepared, trials)
     keys = sorted(k for k in windows if len(windows[k]) >= MIN_FLASHES)
     peaks = []
     for unit_id in units:

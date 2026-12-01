@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.dmat import (
     _common_design_is_current,
     prepare_common_design,
@@ -33,7 +34,9 @@ pipeline
 
 Artifacts go to results/glm/<subject>_<session>/. Restart checkpoints stay in
 the fit directory's checkpoints/ folder; figures stay in that fit directory.
-Use --units sample for a 20-unit smoke run. The example unit is unit 197 if it
+With THESIS_GLM_MODEL=M0, M1, M2 or M3 (`lean.py`) the artifacts go to
+results/glm_lean/<model>/<subject>_<session>/, with links to the windows and
+video of results/glm. Use --units sample for a 20-unit smoke run. The example unit is unit 197 if it
 was fit, else the unit whose flash kernel explains the most deviance per second.
 """
 
@@ -180,11 +183,21 @@ def main() -> None:
             help="Units to fit at once. Defaults to one less than the core count.",
         )
     args = parser.parse_args()
+    name = f"{args.subject}_{args.session}"
+    lean = Path("results/glm_lean") / str(dmat.MODEL) / name
     model = PoissonGLM(
         subject=args.subject,
         session=args.session,
-        root=args.root or Path("results/glm") / f"{args.subject}_{args.session}",
+        root=args.root or (Path("results/glm") / name if dmat.MODEL is None else lean),
     )
+    if dmat.MODEL is not None:
+        # A lean model (`THESIS_GLM_MODEL`, `lean.py`) builds only its design:
+        # it links the windows and the video of the full model.
+        model.root.mkdir(parents=True, exist_ok=True)
+        for link in (model.windows, model.video):
+            source = Path("results/glm") / name / link.name
+            if not link.exists() and source.exists():
+                link.symlink_to(source.resolve())
     with _artifact_lock(model.root):
         if args.command == "prepare":
             model.prepare(args.trials)
