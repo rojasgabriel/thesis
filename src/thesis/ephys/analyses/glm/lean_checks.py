@@ -70,6 +70,7 @@ import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import dmat
@@ -347,6 +348,34 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                 color,
             )
 
+    def width(axis, name):
+        """Return the width of the text `name` in the x units of `axis`."""
+        pixels = figure.canvas.get_renderer().get_text_width_height_descent(
+            name, FontProperties(), ismath=False
+        )[0]
+        return pixels * np.ptp(axis.get_xlim()) / axis.bbox.width
+
+    def direct_label(axis, index, left, below):
+        """Write the name of `SOURCES[index]` from x `left`, in its color, just
+        under (or over) its SEM band across the width of the text."""
+        name, color = SOURCES[index]
+        x = axis.lines[index].get_xdata()
+        band = axis.collections[index].get_paths()[0].vertices
+        step = x[1] - x[0]
+        y = band[
+            (band[:, 0] >= left - step)
+            & (band[:, 0] <= left + width(axis, name) + step),
+            1,
+        ]
+        axis.annotate(
+            name,
+            (left, y.min() if below else y.max()),
+            xytext=(0, -3 if below else 3),
+            textcoords="offset points",
+            va="top" if below else "bottom",
+            color=color,
+        )
+
     with plt.rc_context(FIGURE_STYLE):
         figure = plt.figure(figsize=(10, 12.5))
         grid = figure.add_gridspec(
@@ -382,16 +411,21 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                 axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
                 axis.set_xlabel(f"time from {key} (s)")
             axes[0].set_ylabel("rate ÷ mean rate")
-        for index, (name, color) in enumerate(SOURCES):
-            rows[0][0].text(
-                0.98,
-                0.95 - 0.1 * index,
-                name,
-                color=color,
-                ha="right",
-                va="top",
-                transform=rows[0][0].transAxes,
-            )
+        # Direct labels where the model is farthest above the observed curve
+        # in the hold (after the flash response) and before the exit: observed
+        # under, model over.
+        for axis, start, stop in (
+            (rows[0][0], 0.2, np.inf),
+            (rows[1][0], -np.inf, -0.02),
+        ):
+            half = width(axis, "observed") / 2
+            x, observed = axis.lines[0].get_data()
+            model = axis.lines[1].get_ydata()
+            centers = x[(x - half >= max(start, x[0])) & (x + half <= min(stop, x[-1]))]
+            gap = [np.nanmean((model - observed)[abs(x - t) <= half]) for t in centers]
+            t = centers[np.nanargmax(gap)]
+            for index, (name, _) in enumerate(SOURCES):
+                direct_label(axis, index, t - width(axis, name) / 2, below=index == 0)
         # c: flash response by category.
         for axis, key in zip(rows[2][:3], CATEGORIES, strict=True):
             curves(axis, CENTERS_MS, "trace", key, excited=True)
@@ -401,6 +435,11 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
         rows[2][0].set_ylabel("rate ÷ mean rate\n(flash-excited units)")
         for axis in rows[2][1:3]:
             axis.sharey(rows[2][0])
+        # The model is the upper curve before the flash, the observed the lower
+        # at the end of the window.
+        axis = rows[2][0]
+        direct_label(axis, 1, CENTERS_MS[0], below=False)
+        direct_label(axis, 0, CENTERS_MS[-1] - width(axis, "observed"), below=True)
         axis = rows[2][3]
         for i, key in enumerate(CATEGORIES):
             entry = stats["flash_peak"][key]

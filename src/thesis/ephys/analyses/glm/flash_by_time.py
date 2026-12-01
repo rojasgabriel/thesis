@@ -99,6 +99,10 @@ from thesis.plotting import (
 GAPS = {"all": None, "40": (1, 1), "80": (2, 2), "80+": (2, np.inf)}  # in 40-ms slots
 FIRST = "first"
 CENTERS_MS = 1000 * CENTERS_S
+# Gap labels of panels d and e (flash peak units): the smallest distance
+# between two labels, and between a label and the dashed line at 0.
+LABEL_GAP = 0.17
+LABEL_CLEAR = 0.08
 
 
 def key(period: str, bin_index: int, gap: str) -> str:
@@ -438,13 +442,22 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                     capsize=1.5,
                 )
                 ends.append((ys[-1], xs[-1], gap))
-            # The end labels in the order of the ends, 8 points apart.
+            # Each label right of the data, at the height of the last point of
+            # its own line; at least LABEL_GAP apart, and off the line at 0.
             top = max(x for _, x, _ in ends)
-            for r, (y, _, gap) in enumerate(sorted(ends)):
+            placed = []
+            for y, _, gap in sorted(ends):
+                p = max(y, placed[-1] + LABEL_GAP) if placed else y
+                if abs(p) < LABEL_CLEAR:
+                    below = p < 0 and (
+                        not placed or placed[-1] <= -LABEL_CLEAR - LABEL_GAP
+                    )
+                    p = -LABEL_CLEAR if below else max(LABEL_CLEAR, p)
+                placed.append(p)
                 axis.annotate(
                     f"{gap} ms",
-                    (top, np.mean([e[0] for e in ends])),
-                    xytext=(10, 8 * (r - (len(ends) - 1) / 2)),
+                    (top, p),
+                    xytext=(6, 0),
                     textcoords="offset points",
                     va="center",
                     color=color,
