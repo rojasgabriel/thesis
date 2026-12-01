@@ -1,12 +1,15 @@
-"""Draw the three learned flash kernels of the lean model M2, one axis per unit group.
+"""Draw the learned flash kernels of a lean model, one axis per unit group.
 
-Question: once the model has its own term for each flash category (`lean.py`,
-M2), how does the response to a flash differ between the first flash of a
-trial, a later flash in the port and a flash at or after the center exit?
+Question: what response to a flash did each lean model (`lean.py`) learn, and
+once a model has its own term for each flash category, how does the response
+differ between the first flash of a trial, a later flash in the port and a
+flash at or after the center exit?
 
-Comparison: the three flash kernels of M2 (`dmat.FLASH_FIRST`,
-`dmat.FLASH_LATER_IN_PORT`, `dmat.FLASH_POST_EXIT`), each 8 raised cosines
-over 0-150 ms. No new fit.
+Comparison: the flash kernels of the model (`MODEL_TERMS`): M0 one kernel for
+every flash (`dmat.FLASH_COMMON`); M1 the first flash and the other flashes;
+M2 the first flash, the later flashes in port and the flashes after the exit.
+Each is 8 raised cosines over 0-150 ms. No new fit. The y axis is the same for
+all models (`Y_LIMITS`).
 
 - Kernel of a term: its basis times its weights from the final refit of each
   unit, with each weight divided by the scale of its z-scored column
@@ -24,12 +27,15 @@ over 0-150 ms. No new fit.
   and the weights (`results.raw_contribution`) must equal its kernel placed at
   each flash of that term (`check_reconstruction`); the JSON gives the error.
 
-Writes figures/glm_lean/M2/kernels.svg and results/glm_lean/M2/kernels.json
+Writes figures/glm_lean/<model>/kernels.svg and
+results/glm_lean/<model>/kernels.json
 (for each unit group and kernel: the largest and smallest value and their
 times, the window peak of `peaks.window_peak`, the value at 0 and 150 ms; the
 units of each mouse):
 
     THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.lean_kernels
+
+(M0 and M1 the same way.)
 """
 
 from __future__ import annotations
@@ -53,6 +59,7 @@ from thesis.ephys.analyses.glm.peaks import (
 )
 from thesis.ephys.analyses.glm.results import fitted_kernels, raw_contribution
 from thesis.plotting import (
+    CONCEPT_COLORS,
     FIGURE_STYLE,
     OBSERVED_COLOR,
     PERIOD_COLORS,
@@ -69,20 +76,39 @@ GROUPS = {
     "suppressed": "flash-suppressed",
 }
 LABEL_GROUP = "suppressed"  # the kernel labels are drawn once, in this panel
-# term: (label, color, label position (ms, Δ log rate, alignment)), set by eye
-# so that no label touches a line or an SEM band.
-TERMS = {
-    dmat.FLASH_FIRST: ("first flash", OBSERVED_COLOR, (45, -0.95, "right")),
-    dmat.FLASH_LATER_IN_PORT: (
-        "later flashes in port",
-        PERIOD_COLORS["in port"],
-        (135, -0.5, "right"),
-    ),
-    dmat.FLASH_POST_EXIT: (
-        "flashes after the exit",
-        PERIOD_COLORS["after exit"],
-        (150, 0.12, "right"),
-    ),
+Y_LIMITS = (-1.25, 1.1)  # the same for every model, set to hold all of them
+# Model: {term: (label, color, label position (ms, Δ log rate, alignment))}.
+# The positions are set by eye so that no label touches a line or an SEM band.
+# Blue (visual) is a kernel for flashes of both periods.
+MODEL_TERMS = {
+    "M0": {
+        dmat.FLASH_COMMON: (
+            "every flash",
+            CONCEPT_COLORS["visual"],
+            (150, 0.12, "right"),
+        ),
+    },
+    "M1": {
+        dmat.FLASH_FIRST: ("first flash", OBSERVED_COLOR, (45, -0.95, "right")),
+        dmat.FLASH_OTHER: (
+            "other flashes",
+            CONCEPT_COLORS["visual"],
+            (150, 0.12, "right"),
+        ),
+    },
+    "M2": {
+        dmat.FLASH_FIRST: ("first flash", OBSERVED_COLOR, (45, -0.95, "right")),
+        dmat.FLASH_LATER_IN_PORT: (
+            "later flashes in port",
+            PERIOD_COLORS["in port"],
+            (135, -0.5, "right"),
+        ),
+        dmat.FLASH_POST_EXIT: (
+            "flashes after the exit",
+            PERIOD_COLORS["after exit"],
+            (150, 0.12, "right"),
+        ),
+    },
 }
 
 
@@ -97,7 +123,11 @@ def check_reconstruction(root: Path, metadata: dict, record: dict, kernels) -> d
     flashes = dmat.flash_events(trials)
     names = metadata["column_names"]
     errors = {}
-    for name, mask, _ in dmat.flash_classes(trials):
+    # One common kernel (M0): every flash is in its term.
+    classes = dmat.flash_classes(trials) or [
+        (dmat.FLASH_COMMON, np.ones(len(flashes), bool), None)
+    ]
+    for name, mask, _ in classes:
         columns = [i for i, c in enumerate(names) if c.startswith(f"{name}_basis")]
         got = raw_contribution(design, record["coefficients"], metadata, columns)
         got = got.reshape(len(alignments), len(centers))
@@ -118,10 +148,11 @@ def check_reconstruction(root: Path, metadata: dict, record: dict, kernels) -> d
 
 
 def main() -> None:
-    if dmat.MODEL != "M2":
-        raise ValueError("Set THESIS_GLM_MODEL=M2.")
+    if dmat.MODEL not in MODEL_TERMS:
+        raise ValueError(f"Set THESIS_GLM_MODEL to one of {sorted(MODEL_TERMS)}.")
+    terms = MODEL_TERMS[dmat.MODEL]
     chosen = {"excited": load_excited_units(), "suppressed": load_suppressed_units()}
-    curves = {g: {term: [] for term in TERMS} for g in GROUPS}
+    curves = {g: {term: [] for term in terms} for g in GROUPS}
     counts = {g: {} for g in GROUPS}
     check = {}
     for session in SESSIONS:
@@ -143,7 +174,7 @@ def main() -> None:
             missing = set(units) - set(final)
             if missing:
                 raise ValueError(f"{session}: no final fit of units {sorted(missing)}.")
-            for term in TERMS:
+            for term in terms:
                 curves[group][term].append(
                     np.stack([kernels[u][term][1] for u in units])
                 )
@@ -151,7 +182,7 @@ def main() -> None:
         if not check:  # one unit of the first session
             unit = min(final)
             check = check_reconstruction(root, metadata, final[unit], kernels[unit])
-    lags = next(iter(kernels.values()))[dmat.FLASH_FIRST][0]
+    lags = next(iter(kernels.values()))[next(iter(terms))][0]
     if len(lags) < 100:
         raise ValueError("The flash terms were not read as kernels.")
     if max(check.values()) > 1e-4:
@@ -176,7 +207,7 @@ def main() -> None:
                 "kernels": {},
             }
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-            for term, (label, color, (x, y, ha)) in TERMS.items():
+            for term, (label, color, (x, y, ha)) in terms.items():
                 mean = unit_curves(ax, lags, curves[group][term], color)
                 if group == LABEL_GROUP:
                     ax.text(x, y, label, color=color, ha=ha, va="center")
@@ -193,6 +224,7 @@ def main() -> None:
                     "at_150_ms": float(np.interp(150, lags, mean)),
                 }
             ax.set_xlim(0, 150)
+            ax.set_ylim(Y_LIMITS)
             ax.set_xlabel("time from the flash (ms)")
             ax.set_title(f"{title}: {units} units", fontsize=11)
             ax.text(-0.12, 1.06, letter, transform=ax.transAxes, weight="bold")
