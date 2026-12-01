@@ -49,9 +49,14 @@ for each unit.
 
 Units (`--units`), trials, alignment, and exclusions are those of `fit.py`.
 The sampling unit is the unit. The script writes `collinearity.json` in
-`results/glm/` and `collinearity.npz` in each session directory.
+`--out` (default `results/glm/`) and `collinearity.npz` in each session
+directory of `--out`. The design is read from `--root` (default `--out`) and
+the units from the fit in `--units-root` (default `--root`), so that a lean
+design (`lean.py`) can be measured on the units of the full fit:
 
     uv run python -m thesis.ephys.analyses.glm.collinearity
+    THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.collinearity \\
+        --root results/glm_lean/M2 --out results/glm_lean/M2 --units-root results/glm
 """
 
 from __future__ import annotations
@@ -161,21 +166,34 @@ def group_statistics(correlation: np.ndarray, groups: dict[str, slice]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=Path("results/glm"))
+    parser.add_argument(
+        "--root", type=Path, help="Session directories of the design (default --out)."
+    )
+    parser.add_argument(
+        "--units-root",
+        type=Path,
+        help="Session directories of the fit that gives the units (default --root).",
+    )
     parser.add_argument("--units", type=cli._unit_set, default="all")
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args()
+    args.root = args.root or args.out
+    args.units_root = args.units_root or args.root
     stats = {}
     for session in SESSIONS:
-        model = cli.PoissonGLM(root=args.out / session)
+        model = cli.PoissonGLM(root=args.root / session)
         metadata = json.loads(model.design.with_suffix(".json").read_text())
         final = load_unit_records(
-            model.fit_dir(args.units) / "checkpoints", "unit_*_final.json"
+            cli.PoissonGLM(root=args.units_root / session).fit_dir(args.units)
+            / "checkpoints",
+            "unit_*_final.json",
         )
-        components = int(final[0]["components"])
+        # A lean design (`lean.py`) has no video.
+        components = 0 if metadata.get("model") else int(final[0]["components"])
         groups = {
             name: columns
             for name, columns in block_slices(metadata, components).items()
-            if name != "task"
+            if name != "task" and columns.stop > columns.start
         }
         width = int(metadata["base_columns"]) + components
         subject, _, name = session.partition("_")
@@ -186,9 +204,10 @@ def main() -> None:
         units = [group_statistics(matrix, groups) for matrix in correlations]
         names = list(groups)
         # The pairs with spike history differ between units: the median over units.
-        pairs = np.median(
-            [shared_directions(matrix, groups) for matrix in correlations], axis=0
+        unit_pairs = np.asarray(
+            [shared_directions(matrix, groups) for matrix in correlations]
         )
+        pairs = np.median(unit_pairs, axis=0)
         entry = {"units": len(units), "columns": len(correlations[0])}
         for name in names:
             columns = groups[name]
@@ -225,12 +244,14 @@ def main() -> None:
             for index in order
         ]
         stats[session] = entry
+        (args.out / session).mkdir(parents=True, exist_ok=True)
         np.savez(
-            model.root / "collinearity.npz",
+            args.out / session / "collinearity.npz",
             regressors=np.asarray(names),
             gvif=np.asarray([[unit["gvif"][name] for name in names] for unit in units]),
             condition_indices=np.asarray([u["condition_indices"] for u in units]),
             shared_directions=pairs,
+            unit_shared_directions=unit_pairs,
         )
     (args.out / "collinearity.json").write_text(json.dumps(stats, indent=1))
     print(json.dumps(stats, indent=1))

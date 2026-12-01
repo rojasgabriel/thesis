@@ -69,6 +69,22 @@ FLASH_BASES = 8
 FLASH_GAP_EDGES_S = ()
 FLASH_GAP = "flash_gap"
 FLASH_COMMON = "visual_flash"
+# The rule that puts each modeled flash in one class, with one kernel for each
+# class (`flash_classes`). "gap": the gap classes above. "first": the first
+# flash of a trial | every other flash. "period": the first flash | a later
+# flash before the center exit | a flash at or after the center exit (the
+# period of the flash time, as `flash_after_exit`). The lean models use the
+# last two (`lean.py`). The names do not start with the name of an older term,
+# because some analyses find the flash columns by the start of their name.
+FLASH_CLASS_RULE = "gap"
+FLASH_FIRST = "flash_first"
+FLASH_OTHER = "flash_other"
+FLASH_LATER_IN_PORT = "flash_later_in_port"
+FLASH_POST_EXIT = "flash_post_exit"
+FLASH_CLASS_NAMES = {
+    "first": (FLASH_FIRST, FLASH_OTHER),
+    "period": (FLASH_FIRST, FLASH_LATER_IN_PORT, FLASH_POST_EXIT),
+}
 # The gap from the flash before, as a modifier (the design from 2026-10-17,
 # decided with Gabriel for a reading in words): one common kernel on every
 # flash, and a second kernel on the flashes with a flash up to
@@ -245,6 +261,20 @@ PREVIOUS_OUTCOME = "previous_outcome"
 # the exit a term of its own.
 RESPONSE_PERIOD_TERM = True
 RESPONSE_PERIOD = "response_period"
+# The name of the lean model of `lean.MODELS` that this design is, else None
+# (the full design). `THESIS_GLM_MODEL` (M0, M1 or M2) sets that model for a
+# whole run, also in the worker processes, which import this module again.
+MODEL = None
+if os.environ.get("THESIS_GLM_MODEL"):
+    from thesis.ephys.analyses.glm.lean import MODELS as _MODELS
+
+    _model = os.environ["THESIS_GLM_MODEL"]
+    if _model not in _MODELS:
+        raise ValueError(f"THESIS_GLM_MODEL: {_model} is not one of {list(_MODELS)}.")
+    for _name, _value in _MODELS[_model].items():
+        if _name not in globals():
+            raise ValueError(f"THESIS_GLM_MODEL: {_name} is not a design attribute.")
+        globals()[_name] = _value
 # `THESIS_GLM_TERMS` switches terms on for a whole run, also in the worker
 # processes, which import this module again: a comma-separated list of the
 # switch names above, for example "PREVIOUS_OUTCOME_COLUMN".
@@ -518,7 +548,7 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
     )
     bases = {
         FLASH_COMMON: flash,
-        **{name: flash for name in flash_gap_names()},
+        **{name: flash for name in flash_class_names()},
         FLASH_JUST_BEFORE: flash,
         FLASH_AFTER_EXIT: flash,
         FLASH_RECOVERY: flash,
@@ -536,7 +566,7 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
     }
     if not HOLD_KERNEL:
         del bases["hold"]
-    if FLASH_GAP_EDGES_S:
+    if flash_class_names():
         del bases[FLASH_COMMON]
     if not FLASH_AFTER_EXIT_TERM:
         del bases[FLASH_AFTER_EXIT]
@@ -558,10 +588,55 @@ def flash_gap_names() -> list[str]:
     ] * bool(FLASH_GAP_EDGES_S)
 
 
+def flash_class_names() -> list[str]:
+    """Return the name of the kernel of each flash class; none for one common kernel."""
+    if FLASH_CLASS_RULE == "gap":
+        return flash_gap_names()
+    return list(FLASH_CLASS_NAMES[FLASH_CLASS_RULE])
+
+
+def flash_classes(trials) -> list[tuple[str, np.ndarray, str]]:
+    """Return the name, flash mask and coding of each flash class.
+
+    The masks are over the modeled flashes, in the order of `flash_events`.
+    Each modeled flash must be in exactly one class. Empty with one common
+    kernel. A new rule (for example time bins from the first flash) is one
+    more branch here, with its names in `FLASH_CLASS_NAMES`.
+    """
+    names = flash_class_names()
+    if not names:
+        return []
+    first = np.isinf(flash_gaps(trials))
+    if FLASH_CLASS_RULE == "gap":
+        index = flash_gap_class(trials)
+        limits = [f"{1000 * limit:.0f}" for limit in FLASH_GAP_EDGES_S]
+        codings = [
+            *(f"flashes with a gap up to {limit} ms" for limit in limits),
+            f"flashes with a gap above {limits[-1]} ms, and the first flash of a trial",
+        ]
+        masks = [index == value for value in range(len(names))]
+    elif FLASH_CLASS_RULE == "first":
+        codings = ["the first flash of a trial", "every other flash"]
+        masks = [first, ~first]
+    elif FLASH_CLASS_RULE == "period":
+        after = flash_after_exit(trials).astype(bool)
+        codings = [
+            "the first flash of a trial",
+            "a later flash before the center exit",
+            "a later flash at or after the center exit",
+        ]
+        masks = [first, ~first & ~after, after]
+    else:
+        raise ValueError(f"Unknown flash class rule {FLASH_CLASS_RULE!r}.")
+    if not np.all(np.sum(masks, axis=0) == 1):
+        raise ValueError("Each modeled flash must be in exactly one flash class.")
+    return list(zip(names, masks, codings, strict=True))
+
+
 def gap_flash_terms() -> list[str]:
     """Return the flash terms that code the gap: the classes, or common + modifier."""
-    if FLASH_GAP_EDGES_S:
-        return flash_gap_names()
+    if flash_class_names():
+        return flash_class_names()
     return [FLASH_COMMON, *[FLASH_JUST_BEFORE] * FLASH_JUST_BEFORE_TERM]
 
 
@@ -728,21 +803,11 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
     bases = task_temporal_bases(defer=True)
     holds = trials["center_exit_s"].to_numpy(dtype=float) - np.asarray(alignments)
     flashes = flash_events(trials)
-    gap_class = flash_gap_class(trials)
     just_before = flash_gaps(trials) <= FLASH_JUST_BEFORE_S
-    limits_ms = [f"{1000 * limit:.0f}" for limit in FLASH_GAP_EDGES_S]
-    gap_coding = [
-        *(f"flashes with a gap up to {limit} ms" for limit in limits_ms),
-        (
-            f"flashes with a gap above {limits_ms[-1]} ms, and the first flash of a trial"
-            if limits_ms
-            else ""
-        ),
-    ]
     specifications = [
         *(
-            (name, flashes[gap_class == index], None, "sensory", gap_coding[index])
-            for index, name in enumerate(flash_gap_names())
+            (name, flashes[mask], None, "sensory", coding)
+            for name, mask, coding in flash_classes(trials)
         ),
         (
             FLASH_COMMON,
@@ -1058,11 +1123,13 @@ def prepare_common_design(windows: Path, video: Path, output: Path) -> None:
     """Build and save the shared task and motion-energy design columns."""
     prepared = _load_windows(windows)
     trials = _load_selected_trials(prepared)
+    # A model with no video (`lean.py`) has no PCs here.
+    components = max(VIDEO_COMPONENT_COUNTS, default=0)
     with np.load(video, allow_pickle=False) as data:
         frame_times = data["frame_times_s"].copy()
         # The video file has more PCs than the model can use; keep the first ones.
-        scores = data["scores"][:, : max(VIDEO_COMPONENT_COUNTS)].copy()
-    if scores.ndim != 2 or scores.shape[1] != max(VIDEO_COMPONENT_COUNTS):
+        scores = data["scores"][:, :components].copy()
+    if scores.ndim != 2 or scores.shape[1] != components:
         raise ValueError("The video file has too few motion-energy PCs.")
     if len(frame_times) != len(scores):
         raise ValueError("Video times and score rows must match.")
@@ -1156,7 +1223,12 @@ def prepare_common_design(windows: Path, video: Path, output: Path) -> None:
         else None,
         "flash_recovery_tau_s": FLASH_RECOVERY_TAU_S if FLASH_RECOVERY_TERM else None,
         "band_scales": BAND_SCALES,
+        "model": MODEL,
     }
+    if MODEL is not None:
+        from thesis.ephys.analyses.glm.lean import MODELS
+
+        metadata["model_settings"] = MODELS[MODEL]
     matrix.flush()
     del matrix
     with metadata_partial.open("x") as handle:
@@ -1211,4 +1283,5 @@ def _common_design_is_current(output: Path) -> bool:
         and metadata.get("band_scales", dict.fromkeys(BAND_SCALES, 1.0)) == BAND_SCALES
         and metadata.get("flash_recovery_tau_s")
         == (FLASH_RECOVERY_TAU_S if FLASH_RECOVERY_TERM else None)
+        and metadata.get("model") == MODEL
     )
