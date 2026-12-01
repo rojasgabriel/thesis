@@ -63,6 +63,8 @@ LEAN_LABELS = {
     "flash_other": "all other flashes",
     "flash_later_in_port": "later flashes in port",
     "flash_post_exit": "flashes after the exit",
+    "flash_exit_first": "first flash after the exit",
+    "flash_exit_later": "later flashes after the exit",
 }
 
 

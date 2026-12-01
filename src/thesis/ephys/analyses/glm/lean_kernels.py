@@ -7,7 +7,8 @@ flash at or after the center exit?
 
 Comparison: the flash kernels of the model (`MODEL_TERMS`): M0 one kernel for
 every flash (`dmat.FLASH_COMMON`); M1 the first flash and the other flashes;
-M2 the first flash, the later flashes in port and the flashes after the exit.
+M2 the first flash, the later flashes in port and the flashes after the exit;
+M3 as M2, with the first flash after the exit apart from the later ones.
 Each is 8 raised cosines over 0-150 ms. No new fit. The y axis is the same for
 all models (`Y_LIMITS`).
 
@@ -76,10 +77,12 @@ GROUPS = {
     "suppressed": "flash-suppressed",
 }
 LABEL_GROUP = "suppressed"  # the kernel labels are drawn once, in this panel
+EXIT_FIRST_COLOR = "#005A40"  # darker than the after-exit green, legible as text
 Y_LIMITS = (-1.25, 1.1)  # the same for every model, set to hold all of them
 # Model: {term: (label, color, label position (ms, Δ log rate, alignment))}.
 # The positions are set by eye so that no label touches a line or an SEM band.
-# Blue (visual) is a kernel for flashes of both periods.
+# Blue (visual) is a kernel for flashes of both periods; dark green is the
+# first flash after the exit (green: after the exit).
 MODEL_TERMS = {
     "M0": {
         dmat.FLASH_COMMON: (
@@ -105,6 +108,24 @@ MODEL_TERMS = {
         ),
         dmat.FLASH_POST_EXIT: (
             "flashes after the exit",
+            PERIOD_COLORS["after exit"],
+            (150, 0.12, "right"),
+        ),
+    },
+    "M3": {
+        dmat.FLASH_FIRST: ("first flash", OBSERVED_COLOR, (45, -0.95, "right")),
+        dmat.FLASH_LATER_IN_PORT: (
+            "later flashes in port",
+            PERIOD_COLORS["in port"],
+            (135, -0.5, "right"),
+        ),
+        dmat.FLASH_EXIT_FIRST: (
+            "first flash after the exit",
+            EXIT_FIRST_COLOR,
+            (150, 0.3, "right"),
+        ),
+        dmat.FLASH_EXIT_LATER: (
+            "later flashes after the exit",
             PERIOD_COLORS["after exit"],
             (150, 0.12, "right"),
         ),

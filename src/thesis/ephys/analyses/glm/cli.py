@@ -34,7 +34,7 @@ pipeline
 
 Artifacts go to results/glm/<subject>_<session>/. Restart checkpoints stay in
 the fit directory's checkpoints/ folder; figures stay in that fit directory.
-With THESIS_GLM_MODEL=M0, M1 or M2 (`lean.py`) the artifacts go to
+With THESIS_GLM_MODEL=M0, M1, M2 or M3 (`lean.py`) the artifacts go to
 results/glm_lean/<model>/<subject>_<session>/, with links to the windows and
 video of results/glm. Use --units sample for a 20-unit smoke run. The example unit is unit 197 if it
 was fit, else the unit whose flash kernel explains the most deviance per second.

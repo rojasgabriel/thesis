@@ -73,17 +73,27 @@ FLASH_COMMON = "visual_flash"
 # class (`flash_classes`). "gap": the gap classes above. "first": the first
 # flash of a trial | every other flash. "period": the first flash | a later
 # flash before the center exit | a flash at or after the center exit (the
-# period of the flash time, as `flash_after_exit`). The lean models use the
-# last two (`lean.py`). The names do not start with the name of an older term,
+# period of the flash time, as `flash_after_exit`). "period_first": as
+# "period", with the flashes after the exit split as those in the port: the
+# first flash at or after the center exit of a trial | every later one. The
+# lean models use the last three (`lean.py`). The names do not start with the name of an older term,
 # because some analyses find the flash columns by the start of their name.
 FLASH_CLASS_RULE = "gap"
 FLASH_FIRST = "flash_first"
 FLASH_OTHER = "flash_other"
 FLASH_LATER_IN_PORT = "flash_later_in_port"
 FLASH_POST_EXIT = "flash_post_exit"
+FLASH_EXIT_FIRST = "flash_exit_first"
+FLASH_EXIT_LATER = "flash_exit_later"
 FLASH_CLASS_NAMES = {
     "first": (FLASH_FIRST, FLASH_OTHER),
     "period": (FLASH_FIRST, FLASH_LATER_IN_PORT, FLASH_POST_EXIT),
+    "period_first": (
+        FLASH_FIRST,
+        FLASH_LATER_IN_PORT,
+        FLASH_EXIT_FIRST,
+        FLASH_EXIT_LATER,
+    ),
 }
 # The gap from the flash before, as a modifier (the design from 2026-10-17,
 # decided with Gabriel for a reading in words): one common kernel on every
@@ -262,7 +272,7 @@ PREVIOUS_OUTCOME = "previous_outcome"
 RESPONSE_PERIOD_TERM = True
 RESPONSE_PERIOD = "response_period"
 # The name of the lean model of `lean.MODELS` that this design is, else None
-# (the full design). `THESIS_GLM_MODEL` (M0, M1 or M2) sets that model for a
+# (the full design). `THESIS_GLM_MODEL` (M0 to M3) sets that model for a
 # whole run, also in the worker processes, which import this module again.
 MODEL = None
 if os.environ.get("THESIS_GLM_MODEL"):
@@ -626,6 +636,20 @@ def flash_classes(trials) -> list[tuple[str, np.ndarray, str]]:
             "a later flash at or after the center exit",
         ]
         masks = [first, ~first & ~after, after]
+    elif FLASH_CLASS_RULE == "period_first":
+        after = flash_after_exit(trials).astype(bool)
+        # The flash before in the same trial was after the exit too. A first
+        # flash of a trial is never after the exit (`flash_after_exit`).
+        before = np.roll(after, 1)
+        before[first] = False
+        exit_first = after & ~before
+        codings = [
+            "the first flash of a trial",
+            "a later flash before the center exit",
+            "the first flash at or after the center exit",
+            "a later flash after the center exit",
+        ]
+        masks = [first, ~first & ~after, exit_first, after & ~exit_first]
     else:
         raise ValueError(f"Unknown flash class rule {FLASH_CLASS_RULE!r}.")
     if not np.all(np.sum(masks, axis=0) == 1):
