@@ -244,7 +244,7 @@ def load(model: str, terms) -> dict:
     curves = {g: {term: [] for term in terms} for g in GROUPS}
     counts = {g: {} for g in GROUPS}
     units_of = {}
-    lags, ranges, check = {}, {}, {}
+    lags, ranges, check, fixation = {}, {}, {}, []
     with dmat.switched(MODELS[model]):
         for session in SESSIONS:
             root = OUT / model / session
@@ -262,6 +262,10 @@ def load(model: str, terms) -> dict:
                 )
             }
             units_of[session] = sorted(final)
+            trials = dmat._load_selected_trials(
+                dmat._load_windows(root / "stimulus_windows_me.npz")
+            )
+            fixation.append(trials["center_exit_s"] - trials["center_entry_s"])
             ones = np.ones(dmat.HISTORY_COLUMNS)  # the history kernel is not used
             kernels = {u: fitted_kernels(r, metadata, ones) for u, r in final.items()}
             mouse = session.split("_")[0]
@@ -291,6 +295,7 @@ def load(model: str, terms) -> dict:
         "lags": lags,
         "ranges": ranges,
         "check": check,
+        "median_center_exit_s": float(np.median(np.concatenate(fixation))),
     }
 
 
@@ -321,6 +326,19 @@ def plot_task(name, event, terms, loaded, report) -> None:
             entry = report["task_kernels"].setdefault(group, {})
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
             ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
+            if PORT_ENTRY in terms:  # when the mouse leaves, median over trials
+                leave = loaded["median_center_exit_s"]
+                report["median_center_exit_s"] = leave
+                ax.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
+                if group == LABEL_GROUP:
+                    ax.text(
+                        leave + 0.01,
+                        0.03,
+                        "median\ncenter exit",
+                        color=REFERENCE_COLOR,
+                        fontsize=9,
+                        transform=ax.get_xaxis_transform(),
+                    )
             for i, (term, (label, color)) in enumerate(terms.items()):
                 if loaded["ranges"].get(term) is None:
                     raise ValueError(
