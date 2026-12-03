@@ -1,15 +1,18 @@
-"""Four lean designs of the V1 GLM, from the simplest up.
+"""Seven lean designs of the V1 GLM, from the simplest up.
 
 Question: how much of the V1 spiking does the flash response alone predict,
 and does the response to a flash depend on its place in the trial (the first
 flash, a later flash in the port, the first flash after the center exit, a
-later flash after it)? The rule of
-this rebuild (2026-11-30): no interaction terms, no long task regressors, and
-each flash in exactly one flash term.
+later flash after it)? Then: do two task events, the center entry and the
+choice at the center exit, explain the rate that the flash models predict too
+high from about 0.1 s after the first flash to the center exit, and the rate
+change at the exit? The rule of this rebuild (2026-11-30, Alex Huk): no
+interaction terms, no long or held (square-wave) task regressors, each event in
+exactly one term of its family; finite event kernels are allowed.
 
-Comparison: four models, each with an intercept, the flash kernels and the
-strictly past spike history of the unit, and no motion energy, no session
-drift and no task terms:
+Comparison: seven models, each with an intercept, the flash kernels and the
+strictly past spike history of the unit, and no motion energy and no session
+drift. M0 to M3 have no task terms:
 
 - M0: one flash kernel on every modeled flash (`dmat.FLASH_COMMON`).
 - M1: two flash kernels: the first flash of a trial (`dmat.FLASH_FIRST`) |
@@ -22,7 +25,22 @@ drift and no task terms:
   in the port: the first flash at or after the center exit of a trial
   (`dmat.FLASH_EXIT_FIRST`) | a later flash after it (`dmat.FLASH_EXIT_LATER`).
 
-The kernels have the basis of the flash kernel of the full design (8 raised
+M4 to M6 add task event kernels (2026-12-02, asked by Alex Huk), each an
+impulse with a finite causal kernel that is 0 after its window:
+
+- M4: M2 and a port-entry kernel (`dmat.PORT_ENTRY`): one impulse at the
+  center entry, 10 bases over 1.0 s (the fixation).
+- M5: M4 and two choice kernels (`dmat.CHOICE_LEFT` | `dmat.CHOICE_RIGHT`):
+  one impulse at the center exit, in the term of the side of the response,
+  8 bases over 1.05 s (the exit to the response entry; shorter than
+  that time in some GRB061 trials, see `dmat.CHOICE_WINDOW_S`).
+- M6: M5 with the four flash kernels of M3.
+
+M4 against M2 is the effect of the port-entry kernel, M5 against M4 that of
+the choice kernels, and M6 against M5 that of the split of the flashes after
+the exit, with the task kernels in the model.
+
+The flash kernels have the basis of the flash kernel of the full design (8 raised
 cosines over 150 ms). Unit selection, trial selection and exclusions, the
 alignment to the first flash, the window, the constant-rate baseline, the
 whole-trial split and folds, and the sampling unit (the unit) are those of
@@ -59,6 +77,8 @@ _LEAN = {
     "SESSION_DRIFT": False,
     "RESPONSE_PERIOD_TERM": False,
     "TURN_DIRECTION_TERM": False,
+    "PORT_ENTRY_KERNEL": False,
+    "CHOICE_KERNELS": False,
 }
 MODELS: dict[str, dict] = {
     "M0": {**_LEAN, "MODEL": "M0", "FLASH_CLASS_RULE": "gap"},
@@ -66,3 +86,6 @@ MODELS: dict[str, dict] = {
     "M2": {**_LEAN, "MODEL": "M2", "FLASH_CLASS_RULE": "period"},
     "M3": {**_LEAN, "MODEL": "M3", "FLASH_CLASS_RULE": "period_first"},
 }
+MODELS["M4"] = {**MODELS["M2"], "MODEL": "M4", "PORT_ENTRY_KERNEL": True}
+MODELS["M5"] = {**MODELS["M4"], "MODEL": "M5", "CHOICE_KERNELS": True}
+MODELS["M6"] = {**MODELS["M5"], "MODEL": "M6", "FLASH_CLASS_RULE": "period_first"}

@@ -5,7 +5,8 @@ standardized numeric design. `write_stimulus_windows` selects trials, lays down
 the equal first-flash bin grid, fixes the 60/20/20 whole-trial split, and maps
 camera frames to trial windows. From that window file the rest of the module
 builds every regressor column: the task and sensory regressors (flash kernel,
-the short-interval flash term, the stimulus-during-hold kernel, withdrawal),
+the short-interval flash term, the stimulus-during-hold kernel, withdrawal,
+the port-entry and choice kernels of the lean models),
 the contemporaneous motion-energy video PCs, and each unit's own strictly past spike-history block. `prepare_common_design`
 writes the shared task and video columns to a memmapped `.npy`;
 `build_unit_history` and `_design_with_history` add the per-unit history block
@@ -271,8 +272,43 @@ PREVIOUS_OUTCOME = "previous_outcome"
 # the exit a term of its own.
 RESPONSE_PERIOD_TERM = True
 RESPONSE_PERIOD = "response_period"
+# Port entry (2026-12-02, asked by Alex Huk for the lean models: "port
+# fixation"): one impulse at the center entry of each trial, with a causal
+# kernel over `PORT_ENTRY_WINDOW_S` and 0 after it. It is the rate change of
+# the fixation, on the event that starts it. Unlike the fixation kernel
+# (`HOLD_KERNEL`) it is not cut at the center exit and does not keep its last
+# value after the window: Alex rejects held (square-wave) regressors. The bases
+# are those of that kernel: 10 raised cosines, even in log(t + 50 ms). The
+# window is the largest 95th percentile of the time from the center entry to
+# the center exit over the four sessions of the lean models, rounded to 50 ms
+# (GRB006 0.77, GRB064 0.98, GRB061 1.01, GRB068 0.92 s).
+PORT_ENTRY_KERNEL = False
+PORT_ENTRY = "port_entry"
+PORT_ENTRY_WINDOW_S = 1.0
+PORT_ENTRY_BASES = 10
+PORT_ENTRY_LOG_STRETCH_S = 0.05
+# Choice (2026-12-02, asked by Alex Huk: "a sided response term: 2 variables,
+# each an impulse, at the time of a leftward or a rightward choice"): one
+# impulse at the center exit, in `CHOICE_LEFT` for a trial with a left response
+# and in `CHOICE_RIGHT` for a right response, so each exit is in exactly one of
+# the two. Two kernels, not one kernel with a ±1 sign (`TURN_DIRECTION`). Each
+# is causal over `CHOICE_WINDOW_S`, with the shape of the `exit_basis` (8 raised
+# cosines, even in log(t + `EXIT_LOG_STRETCH_S`)), and 0 after it: no held last
+# value. The window is the largest 95th percentile of the time from the center
+# exit to the response entry over the sessions other than GRB061, rounded to
+# 50 ms (GRB006 1.04, GRB064 0.96, GRB068 0.78 s). GRB061 has a long tail
+# (p90 1.22, p95 1.44, p99 1.94 s); a window of 1.45 s left the last basis with
+# almost no data in GRB068, and its fits of 2026-12-02 (jobs 8846 and 8847)
+# failed in cross-validation with non-finite predictions. So in GRB061 the
+# trials that take longer than 1.05 s to reach the response port have modeled
+# bins after the window with no choice kernel.
+CHOICE_KERNELS = False
+CHOICE_LEFT = "choice_left"
+CHOICE_RIGHT = "choice_right"
+CHOICE_WINDOW_S = 1.05
+CHOICE_BASES = 8
 # The name of the lean model of `lean.MODELS` that this design is, else None
-# (the full design). `THESIS_GLM_MODEL` (M0 to M3) sets that model for a
+# (the full design). `THESIS_GLM_MODEL` (M0 to M6) sets that model for a
 # whole run, also in the worker processes, which import this module again.
 MODEL = None
 if os.environ.get("THESIS_GLM_MODEL"):
@@ -573,7 +609,27 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
             )
         ),
         "withdrawal": withdrawal,
+        PORT_ENTRY: StretchedCosineBasis(
+            PORT_ENTRY_BASES,
+            PORT_ENTRY_WINDOW_S + BINWIDTH_S,
+            binwidth_s,
+            PORT_ENTRY_LOG_STRETCH_S,
+        ),
+        # One basis object for both sides.
+        **dict.fromkeys(
+            (CHOICE_LEFT, CHOICE_RIGHT),
+            StretchedCosineBasis(
+                CHOICE_BASES,
+                CHOICE_WINDOW_S + BINWIDTH_S,
+                binwidth_s,
+                EXIT_LOG_STRETCH_S,
+            ),
+        ),
     }
+    if not PORT_ENTRY_KERNEL:
+        del bases[PORT_ENTRY]
+    if not CHOICE_KERNELS:
+        del bases[CHOICE_LEFT], bases[CHOICE_RIGHT]
     if not HOLD_KERNEL:
         del bases["hold"]
     if flash_class_names():
@@ -828,6 +884,11 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
     holds = trials["center_exit_s"].to_numpy(dtype=float) - np.asarray(alignments)
     flashes = flash_events(trials)
     just_before = flash_gaps(trials) <= FLASH_JUST_BEFORE_S
+    exits = trials["center_exit_s"].to_numpy(dtype=float)
+    left = trials["response"].to_numpy() == -1
+    right = trials["response"].to_numpy() == 1
+    if CHOICE_KERNELS and left.sum() + right.sum() != len(trials):
+        raise ValueError("Each center exit must be in exactly one choice term.")
     specifications = [
         *(
             (name, flashes[mask], None, "sensory", coding)
@@ -884,6 +945,27 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             None,
             "task",
             "one withdrawal per completed trial",
+        ),
+        (
+            PORT_ENTRY,
+            trials["center_entry_s"].to_numpy(dtype=float),
+            None,
+            "task",
+            f"one kernel on the center entry, 0 after {PORT_ENTRY_WINDOW_S} s",
+        ),
+        (
+            CHOICE_LEFT,
+            exits[left],
+            None,
+            "task",
+            f"one kernel on the center exit of a left trial, 0 after {CHOICE_WINDOW_S} s",
+        ),
+        (
+            CHOICE_RIGHT,
+            exits[right],
+            None,
+            "task",
+            f"one kernel on the center exit of a right trial, 0 after {CHOICE_WINDOW_S} s",
         ),
     ]
     specifications = [spec for spec in specifications if spec[0] in bases]
