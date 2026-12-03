@@ -192,13 +192,6 @@ def statistics(sessions: list[dict], kind: str) -> dict:
 
 
 def draw(sessions: list[dict], stats: dict, output: Path, figsize=(7.4, 4.3)) -> None:
-    delays = {
-        g: np.average(
-            [d["median_delay_ms"][g] for d in sessions],
-            weights=[sum(d["trials"].values()) for d in sessions],
-        )
-        for g in GROUPS
-    }
     with plt.rc_context(FIGURE_STYLE):
         figure = plt.figure(figsize=figsize)
         grid = figure.add_gridspec(
@@ -274,8 +267,7 @@ def draw(sessions: list[dict], stats: dict, output: Path, figsize=(7.4, 4.3)) ->
                 axis.set_xlabel("aligned to the")
             axis.set_ylabel("half-change time,\nlong − short delay (ms)")
         axes[1].set_title(
-            "delay from the entry to the first flash\n"
-            f"solid {delays['short']:.0f} ms, dashed {delays['long']:.0f} ms",
+            "delay from the entry to the first flash\nshort (solid), long (dashed)",
             fontsize=6.5,
         )
         axes[5].text(
