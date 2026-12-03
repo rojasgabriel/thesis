@@ -295,7 +295,8 @@ def load(model: str, terms) -> dict:
         "lags": lags,
         "ranges": ranges,
         "check": check,
-        "median_center_exit_s": float(np.median(np.concatenate(fixation))),
+        # the 5th, 50th and 95th percentiles of center exit - center entry
+        "center_exit_s": np.percentile(np.concatenate(fixation), [5, 50, 95]).tolist(),
     }
 
 
@@ -326,15 +327,16 @@ def plot_task(name, event, terms, loaded, report) -> None:
             entry = report["task_kernels"].setdefault(group, {})
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
             ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-            if PORT_ENTRY in terms:  # when the mouse leaves, median over trials
-                leave = loaded["median_center_exit_s"]
-                report["median_center_exit_s"] = leave
+            if PORT_ENTRY in terms:  # when the mouse leaves, over the trials
+                low, leave, high = loaded["center_exit_s"]
+                report["center_exit_s_5_50_95"] = [low, leave, high]
+                ax.axvspan(low, high, color=REFERENCE_COLOR, alpha=0.15, lw=0)
                 ax.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
                 if group == LABEL_GROUP:
                     ax.text(
                         leave + 0.01,
                         0.03,
-                        "median\ncenter exit",
+                        "center exit in\n90 % of trials\n(dashed: median)",
                         color=REFERENCE_COLOR,
                         fontsize=9,
                         transform=ax.get_xaxis_transform(),
