@@ -244,7 +244,7 @@ def load(model: str, terms) -> dict:
     curves = {g: {term: [] for term in terms} for g in GROUPS}
     counts = {g: {} for g in GROUPS}
     units_of = {}
-    lags, ranges, check, fixation = {}, {}, {}, []
+    lags, ranges, check, fixation, travel = {}, {}, {}, [], []
     with dmat.switched(MODELS[model]):
         for session in SESSIONS:
             root = OUT / model / session
@@ -266,6 +266,7 @@ def load(model: str, terms) -> dict:
                 dmat._load_windows(root / "stimulus_windows_me.npz")
             )
             fixation.append(trials["center_exit_s"] - trials["center_entry_s"])
+            travel.append(trials["response_port_entry_s"] - trials["center_exit_s"])
             ones = np.ones(dmat.HISTORY_COLUMNS)  # the history kernel is not used
             kernels = {u: fitted_kernels(r, metadata, ones) for u, r in final.items()}
             mouse = session.split("_")[0]
@@ -297,6 +298,8 @@ def load(model: str, terms) -> dict:
         "check": check,
         # the 5th, 50th and 95th percentiles of center exit - center entry
         "center_exit_s": np.percentile(np.concatenate(fixation), [5, 50, 95]).tolist(),
+        # the same of side port entry - center exit
+        "side_entry_s": np.percentile(np.concatenate(travel), [5, 50, 95]).tolist(),
     }
 
 
@@ -327,20 +330,26 @@ def plot_task(name, event, terms, loaded, report) -> None:
             entry = report["task_kernels"].setdefault(group, {})
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
             ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-            if PORT_ENTRY in terms:  # when the mouse leaves, over the trials
-                low, leave, high = loaded["center_exit_s"]
-                report["center_exit_s_5_50_95"] = [low, leave, high]
-                ax.axvspan(low, high, color=REFERENCE_COLOR, alpha=0.15, lw=0)
-                ax.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
-                if group == LABEL_GROUP:
-                    ax.text(
-                        leave + 0.01,
-                        0.03,
-                        "center exit in\n90 % of trials\n(dashed: median)",
-                        color=REFERENCE_COLOR,
-                        fontsize=9,
-                        transform=ax.get_xaxis_transform(),
-                    )
+            # The next event of the trial, over the trials: band from the 5th
+            # to the 95th percentile, dashed line at the median.
+            key, what = (
+                ("center_exit_s", "center exit")
+                if PORT_ENTRY in terms
+                else ("side_entry_s", "side port entry")
+            )
+            low, leave, high = loaded[key]
+            report[f"{key}_5_50_95"] = [low, leave, high]
+            ax.axvspan(low, high, color=REFERENCE_COLOR, alpha=0.15, lw=0)
+            ax.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
+            if group == LABEL_GROUP:
+                ax.text(
+                    leave + 0.01,
+                    0.03,
+                    f"{what} in\n90 % of trials\n(dashed: median)",
+                    color=REFERENCE_COLOR,
+                    fontsize=9,
+                    transform=ax.get_xaxis_transform(),
+                )
             for i, (term, (label, color)) in enumerate(terms.items()):
                 if loaded["ranges"].get(term) is None:
                     raise ValueError(
