@@ -21,7 +21,8 @@ from the fitted design. The values are before the z-score of the fit.
 
 The example trial: flashes in 40-ms slots 0, 2, 3, 6, 8, 11, 13, 14, 17, 19,
 22, 24; center entry 60 ms before the first flash; center exit 600 ms and
-response entry 1300 ms after it; response left (-1); previous side right (+1).
+response entry 1300 ms after it; response left (-1), so the right-choice
+columns are 0 in it; previous side right (+1).
 It is copied five times, 10 s apart, so the session drift has a range; only
 the first copy is drawn.
 
@@ -54,10 +55,15 @@ ENTRY_S, EXIT_S, RESPONSE_S = -0.06, 0.6, 1.3
 COLORS = {"sensory": CONCEPT_COLORS["visual"], "task": CONCEPT_COLORS["task"]}
 HISTORY, MOTION = CONCEPT_COLORS["history"], CONCEPT_COLORS["motion energy"]
 # What each basis is aligned to, for its time axis; every other basis is a flash's.
-BASIS_EVENT = {dmat.HOLD: "first flash", "withdrawal": "center exit"}
+BASIS_EVENT = {
+    dmat.HOLD: "first flash",
+    "withdrawal": "center exit",
+    dmat.PORT_ENTRY: "center entry",
+    dmat.CHOICE_LEFT: "center exit",
+}
 
 
-# Names of the lean flash terms (`lean.py`), not in `REGRESSORS` yet.
+# Names of the lean terms (`lean.py`), not in `REGRESSORS` yet.
 LEAN_LABELS = {
     "flash_first": "first flash",
     "flash_other": "all other flashes",
@@ -65,6 +71,9 @@ LEAN_LABELS = {
     "flash_post_exit": "flashes after the exit",
     "flash_exit_first": "first flash after the exit",
     "flash_exit_later": "later flashes after the exit",
+    dmat.PORT_ENTRY: "fixation",
+    dmat.CHOICE_LEFT: "left choice",
+    dmat.CHOICE_RIGHT: "right choice",
 }
 
 

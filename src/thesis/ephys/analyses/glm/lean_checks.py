@@ -1,12 +1,15 @@
 """Compare the held-out prediction of one lean GLM with the recorded activity.
 
-Question: where is a lean model (`lean.py`: M0 to M3) systematically off?
+Question: where is a lean model (`lean.py`: M0 to M6) systematically off?
 Anne and Alex (2026-11-30): judge a model by its predicted activity against
 the data, not by D² or bits per spike, and add a term only where the model is
 off. Anne's test of spike history: the response to a flash is smaller after a
 short gap from the flash before (adaptation). Does the model, with spike
 history only, predict a smaller response after a short gap than after a long
-one?
+one? Alex (2026-12-01): what is the "fixation suppression" (the rate in the
+fixation against the rate before the center entry), and do a fixation term
+(M4) and two choice terms (M5) remove the too-high prediction from about
+0.1 s after the first flash to the center exit, and the change at the exit?
 
 Comparison: the observed counts against the held-out expected counts of the
 same bins. Each trial is predicted by the cross-validation fold that did not
@@ -19,10 +22,12 @@ measure, and each comparison is paired by unit.
 - Sessions, trials, alignment and exclusions: those of `fit.py`, on the 1-ms
   grid of the fit, for the four sessions of `SESSIONS`. Valid bins end at the
   response entry.
-- Units: all fitted units for a, b and e; the flash-excited units
-  (`peaks.load_excited_units`) with a fit for c, d and the second row of a
-  and b. The sampling unit is the unit; the units of all mice are pooled.
-- Measure: rate ÷ the mean rate of the unit over its scored bins.
+- Units: all fitted units for a, b, e, g and the first axis of f; the
+  flash-excited units (`peaks.load_excited_units`) with a fit for c, d and the
+  second axis of a, b and f. The sampling unit is the unit; the units of all
+  mice are pooled.
+- Measure: rate ÷ the mean rate of the unit over its scored bins. No baseline
+  is subtracted, except in the flash peaks of c and d.
 - a, b: PSTH (10-ms bins) aligned to the first flash and to the center exit;
   mean ± SEM over units. The third axis splits the trials by flash rate:
   low < 12 Hz < high (12 Hz trials are left out of the split only).
@@ -44,10 +49,29 @@ measure, and each comparison is paired by unit.
 - e: residual = observed minus predicted, in 20-ms bins, from the first flash
   (only bins 0.2 s or more before the center exit) and from the center exit;
   a 20-ms bin with less than a quarter of the trials is not shown or used.
-  For each fixed window (around the first flash, the hold, 0.2 s before
-  and 0.4 s after the exit)
+  For each fixed window (around the first flash, the fixation, 0.2 s before
+  and 0.4 s after the exit; the JSON key of the fixation window is "hold in
+  port")
   each unit has one mean residual; the JSON gives the pooled median, the
   fraction of units with its sign, and where the mean curve is largest.
+- f: PSTH (10-ms bins) aligned to the center entry, -0.4 to 1.0 s; mean ± SEM
+  over units. A 10-ms bin with less than a quarter of the trials is not
+  shown. Grey band: the 5th to the 95th percentile of the center exit time
+  over the trials of all sessions; dashed line in it: the median. JSON "fixation_suppression": for each unit, the rate ÷ mean rate in
+  the 0.3 s before the center entry and from 0.2 s after the entry to the
+  center exit (each trial-bin weighted the same), and the paired difference
+  (fixation minus before), observed and predicted, for all units and for the
+  flash-excited units. This difference is the "fixation suppression".
+- g: PSTH aligned to the center exit for the left-choice and the right-choice
+  trials (`trials["response"]`: 1 right, -1 left), all units; same rule for
+  the bins as f. JSON "choice": for each side, the number of trials of each
+  mouse and the per-unit mean residual from 0 to 0.4 s after the exit (the
+  statistics of e).
+- h: d for the flashes at or after the center exit: the same peak by the gap
+  from the flash before (which can be a flash in the port) and the 80 ms minus
+  ≥ 280 ms difference; no first flash. JSON "gap_peak_after_exit" and
+  "adaptation_after_exit". In d and h a point with a white face has no value
+  from one mouse or more (a unit needs `MIN_FLASHES` flashes in the group).
 - Statistics: pooled median with the hierarchical-bootstrap 95% interval
   (mice, then units; `plotting.hierarchical_interval`). D² and bits per
   spike are in the JSON as a report only.
@@ -114,8 +138,14 @@ CENTERS_MS = 1000 * CENTERS_S
 SOURCES = (("observed", OBSERVED_COLOR), ("model", MODEL_COLOR))
 # The y axis of the all-units panels of a (and of the high/low-rate panel,
 # which shares it): the same in every model, so that the models can be put side
-# by side; set to hold the curves of M0 to M3.
+# by side; set to hold the curves of M0 to M3 (check M4 to M6 once they are fit).
 FIRST_FLASH_ALL_Y_LIMITS = (0.3, 2.8)
+ENTRY = "center entry"
+ENTRY_SPAN = (-0.4, 1.0)  # s from the center entry, panel f
+BEFORE_ENTRY_S = 0.3  # the window before the center entry
+FIXATION_FROM_ENTRY_S = 0.2  # the fixation window: from here to the center exit
+SIDES = {"left": -1, "right": 1}  # trials["response"]
+CHOICE_WINDOW = {"after the exit": ("center exit", 0.0, 0.4)}
 
 
 def block(values, width):
@@ -148,8 +178,19 @@ def session(model: str, name: str) -> dict:
         "first flash": np.full(len(trials), int(round(-centers[0] / step))),
         "center exit": np.round((exit_s - centers[0]) / step).astype(int),
     }
+    entry_s = trials["center_entry_s"].to_numpy(float) - prepared["alignments"]
+    offsets[ENTRY] = np.round((entry_s - centers[0]) / step).astype(int)
     spans = {
-        k: (int(round(a / step)), int(round(b / step))) for k, (a, b) in SPAN.items()
+        k: (int(round(a / step)), int(round(b / step)))
+        for k, (a, b) in {**SPAN, ENTRY: ENTRY_SPAN}.items()
+    }
+    side = trials["response"].to_numpy()
+    side_sets = {name: side == value for name, value in SIDES.items()}
+    entry_windows = {  # trials x bins
+        "before the entry": (centers[None, :] >= (entry_s - BEFORE_ENTRY_S)[:, None])
+        & (centers[None, :] < entry_s[:, None]),
+        "fixation": (centers[None, :] >= (entry_s + FIXATION_FROM_ENTRY_S)[:, None])
+        & (centers[None, :] < exit_s[:, None]),
     }
     rate = trials["visual_stim_rate_hz"].to_numpy(float)
     trial_sets = {
@@ -173,6 +214,10 @@ def session(model: str, name: str) -> dict:
         ),
         "flash after exit": np.concatenate(list(after.values())),
         **{k: port.get(k, np.empty((0, 160), int)) for k in GAP_KEYS},
+        **{
+            ("after", k): np.asarray(after.get(k, np.empty((0, 160), int)))
+            for k in GAP_KEYS[:-1]
+        },
     }
     excited = set(load_excited_units()[name])
     final = {
@@ -206,6 +251,39 @@ def session(model: str, name: str) -> dict:
                 ) / (count * scale)
                 residual[count < MIN_COVERAGE * RESIDUAL_MS * len(trials)] = np.nan
                 values[key, "residual"] = residual
+            # f, g: PSTHs with the coverage rule of e.
+            for key, set_name, chosen in [
+                (ENTRY, "all", trial_sets["all"]),
+                *[("center exit", s, side_sets[s]) for s in SIDES],
+            ]:
+                a, b = spans[key]
+                weight = scored & chosen[:, None]
+                count = block(realign(weight, offsets[key], a, b), PSTH_MS)
+                curve = np.stack(
+                    [
+                        block(realign(v * weight, offsets[key], a, b), PSTH_MS)
+                        for v in (y, mu)
+                    ]
+                ) / (count * scale)
+                curve[:, count < MIN_COVERAGE * PSTH_MS * chosen.sum()] = np.nan
+                values[key, set_name] = curve
+            a, b = spans["center exit"]
+            for s, chosen in side_sets.items():
+                weight = scored & chosen[:, None]
+                count = block(
+                    realign(weight, offsets["center exit"], a, b), RESIDUAL_MS
+                )
+                residual = block(
+                    realign((y - mu) * weight, offsets["center exit"], a, b),
+                    RESIDUAL_MS,
+                ) / (count * scale)
+                residual[count < MIN_COVERAGE * RESIDUAL_MS * chosen.sum()] = np.nan
+                values["center exit", f"residual {s}"] = residual
+            for window, inside in entry_windows.items():
+                weight = scored & inside
+                values["entry window", window] = np.asarray(
+                    [(v * weight).sum() for v in (y, mu)]
+                ) / (weight.sum() * scale)
         if values["excited"]:
             flat_y, flat_mu = y.ravel() / scale, mu.ravel() / scale
             flat_scored = scored.ravel()
@@ -219,13 +297,18 @@ def session(model: str, name: str) -> dict:
         "subject": name.split("_")[0],
         "units": units,
         "trials": len(trials),
-        "flashes": {str(k): len(v) for k, v in windows.items()},
+        "fixation_s": exit_s - entry_s,  # center entry to center exit, each trial
+        "side_trials": {s: int(chosen.sum()) for s, chosen in side_sets.items()},
+        "flashes": {
+            " ".join(map(str, k)) if isinstance(k, tuple) else str(k): len(v)
+            for k, v in windows.items()
+        },
         "times": {
             key: {
                 width: block(np.arange(*spans[key]) * step, width) / width
                 for width in (PSTH_MS, RESIDUAL_MS)
             }
-            for key in EVENTS
+            for key in (*EVENTS, ENTRY)
         },
     }
 
@@ -247,9 +330,9 @@ def pooled(groups) -> dict:
     return {**hierarchical_interval(groups), "units": [len(g) for g in groups]}
 
 
-def paired(data, value) -> dict:
+def paired(data, value, excited=True) -> dict:
     """Observed, predicted and observed minus predicted of `value(unit)` = (obs, pred)."""
-    both = [g.reshape(len(g), 2) for g in by_mouse(data, value, excited=True)]
+    both = [g.reshape(len(g), 2) for g in by_mouse(data, value, excited=excited)]
     return {
         "observed": pooled([g[:, 0] for g in both]),
         "predicted": pooled([g[:, 1] for g in both]),
@@ -257,18 +340,18 @@ def paired(data, value) -> dict:
     }
 
 
-def residual_report(data) -> dict:
+def residual_report(data, windows=RESIDUAL_WINDOWS, name="residual") -> dict:
     """One mean residual per unit in each fixed window, pooled over the mice."""
     out = {}
-    for window, (key, start, stop) in RESIDUAL_WINDOWS.items():
+    for window, (key, start, stop) in windows.items():
         time = data[0]["times"][key][RESIDUAL_MS]
         inside = (time >= start) & (time < stop)
-        groups = by_mouse(data, lambda u: np.nanmean(u[key, "residual"][inside]))
+        groups = by_mouse(data, lambda u: np.nanmean(u[key, name][inside]))
         stats = pooled(groups)
         values = np.concatenate(groups)
         values = values[np.isfinite(values)]
         curve = np.nanmean(
-            np.vstack([u[key, "residual"] for d in data for u in d["units"]]), 0
+            np.vstack([u[key, name] for d in data for u in d["units"]]), 0
         )[inside]
         at = int(np.nanargmax(np.abs(curve)))
         out[window] = {
@@ -281,10 +364,10 @@ def residual_report(data) -> dict:
             "fraction_of_units_with_its_sign_there": float(
                 np.mean(
                     [
-                        np.sign(u[key, "residual"][inside][at]) == np.sign(curve[at])
+                        np.sign(u[key, name][inside][at]) == np.sign(curve[at])
                         for d in data
                         for u in d["units"]
-                        if np.isfinite(u[key, "residual"][inside][at])
+                        if np.isfinite(u[key, name][inside][at])
                     ]
                 )
             ),
@@ -331,7 +414,54 @@ def report(model: str, data) -> dict:
             )
             for short in (SHORT, 1)
         },
+        "gap_peak_after_exit": {
+            f"{40 * k:.0f} ms": paired(data, lambda u, k=k: u["peak", ("after", k)])
+            for k in GAP_KEYS[:-1]
+        },
+        "adaptation_after_exit": {
+            f"{40 * short} ms minus 280 ms or more": paired(
+                data,
+                lambda u, s=short: u["peak", ("after", s)] - u["peak", ("after", LONG)],
+            )
+            for short in (SHORT, 1)
+        },
         "residual": residual_report(data),
+        "fixation_suppression": {
+            "before the entry": f"{BEFORE_ENTRY_S} s before the center entry",
+            "fixation": f"{FIXATION_FROM_ENTRY_S} s after the center entry to the "
+            "center exit",
+            **{
+                group: {
+                    **{
+                        window: paired(
+                            data,
+                            lambda u, w=window: u["entry window", w],
+                            excited=excited,
+                        )
+                        for window in ("before the entry", "fixation")
+                    },
+                    "fixation minus before the entry": paired(
+                        data,
+                        lambda u: (
+                            u["entry window", "fixation"]
+                            - u["entry window", "before the entry"]
+                        ),
+                        excited=excited,
+                    ),
+                }
+                for group, excited in (
+                    ("all units", False),
+                    ("flash-excited units", True),
+                )
+            },
+        },
+        "choice": {
+            s: {
+                "trials": {d["subject"]: d["side_trials"][s] for d in data},
+                "residual": residual_report(data, CHOICE_WINDOW, f"residual {s}"),
+            }
+            for s in SIDES
+        },
     }
     return out
 
@@ -381,9 +511,9 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
         )
 
     with plt.rc_context(FIGURE_STYLE):
-        figure = plt.figure(figsize=(10, 12.5))
+        figure = plt.figure(figsize=(10, 18.7))
         grid = figure.add_gridspec(
-            4, 12, left=0.07, right=0.98, top=0.95, bottom=0.05, hspace=0.45, wspace=1.6
+            6, 12, left=0.07, right=0.98, top=0.96, bottom=0.04, hspace=0.45, wspace=1.6
         )
         rows = [
             [figure.add_subplot(grid[r, 4 * i : 4 * i + 4]) for i in range(3)]
@@ -394,6 +524,8 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                 figure.add_subplot(grid[3, a:b])
                 for a, b in ((0, 4), (4, 6), (6, 9), (9, 12))
             ],
+            [figure.add_subplot(grid[4, 3 * i : 3 * i + 3]) for i in range(4)],
+            [figure.add_subplot(grid[5, a:b]) for a, b in ((0, 4), (4, 6))],
         ]
         # a, b: PSTHs.
         for axes, key in zip(rows[:2], EVENTS, strict=True):
@@ -411,12 +543,13 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
             if key == EVENTS[0]:
                 axes[0].set_ylim(FIRST_FLASH_ALL_Y_LIMITS)
             axes[2].set_title(
-                "all units: high rate (solid), low rate (dashed)", fontsize=8
+                "all units: high flash rate (solid), low flash rate (dashed)",
+                fontsize=8,
             )
             for axis in axes:
                 axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
                 axis.set_xlabel(f"time from {key} (s)")
-            axes[0].set_ylabel("rate ÷ mean rate")
+            axes[0].set_ylabel("firing rate (÷ mean)")
         # Direct labels where the model is farthest above the observed curve
         # in the hold (after the flash response) and before the exit: observed
         # under, model over.
@@ -438,7 +571,7 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
             axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
             axis.set_title(key, fontsize=8)
             axis.set_xlabel("time from flash (ms)")
-        rows[2][0].set_ylabel("rate ÷ mean rate\n(flash-excited units)")
+        rows[2][0].set_ylabel("firing rate (÷ mean)\n(flash-excited units)")
         for axis in rows[2][1:3]:
             axis.sharey(rows[2][0])
         # The model is the upper curve before the flash, the observed the lower
@@ -481,84 +614,114 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                 )
         axis.set_xticks([0.5, 3.5, 6.5], ["first", "later\nin port", "after\nexit"])
         axis.axhline(0, color=REFERENCE_COLOR, lw=0.6)
-        axis.set_ylabel("flash peak (÷ mean rate)")
-        # d: Anne's test, the peak by the gap from the flash before.
-        axis = rows[3][0]
-        gaps = np.arange(len(GAP_KEYS))
-        for j, (name, color) in enumerate(SOURCES):
-            values = np.asarray(
-                [
-                    [u["peak", k][j] for k in GAP_KEYS]
-                    for d in data
-                    for u in d["units"]
-                    if u["excited"]
-                ]
-            )
-            mean = np.nanmean(values, 0)
-            sem = np.nanstd(values, 0, ddof=1) / np.sqrt(np.isfinite(values).sum(0))
-            axis.errorbar(
-                gaps[:-1],
-                mean[:-1],
-                yerr=sem[:-1],
-                color=color,
-                marker="o",
-                ms=4,
-                capsize=2,
-                lw=1.4,
-            )
-            axis.errorbar(
-                gaps[-1:],
-                mean[-1:],
-                yerr=sem[-1:],
-                color=color,
-                marker="s",
-                ms=4,
-                capsize=2,
-                mfc="white",
-            )
-        axis.set_xticks(
-            gaps, ["40", "80", "120", "160", "200", "240", "≥280", "first\nflash"]
-        )
-        axis.set_xlim(-0.5, len(gaps) - 0.5)
-        axis.set_xlabel("gap from the flash before (ms)")
-        axis.set_ylabel("flash peak in port (÷ mean rate)")
-        axis.set_title(f"flash-excited units ({label(True)})", fontsize=8)
-        axis = rows[3][1]
-        entry = stats["adaptation"][f"{40 * SHORT} ms minus 280 ms or more"]
-        for j, ((name, color), which) in enumerate(
-            zip(SOURCES, ("observed", "predicted"), strict=True)
-        ):
-            values = np.concatenate(
-                by_mouse(
-                    data,
-                    lambda u: u["peak", SHORT][j] - u["peak", LONG][j],
-                    excited=True,
+        axis.set_ylabel("flash peak (÷ mean)")
+
+        # d, h: Anne's test, the peak by the gap from the flash before.
+        def gap_panels(axes, keys, key, ticks, entry, where):
+            axis = axes[0]
+            gaps = np.arange(len(keys))
+            first = ~np.isfinite(np.asarray(keys, float))
+            for j, (name, color) in enumerate(SOURCES):
+                groups = by_mouse(
+                    data, lambda u: [u["peak", key(k)][j] for k in keys], excited=True
                 )
-            )
-            axis.scatter(
-                j + np.random.default_rng(j).uniform(-0.2, 0.2, len(values)),
-                values,
-                s=7,
-                color=color,
-                alpha=0.4,
-                lw=0,
-            )
-            median, (low, high) = entry[which]["median"], entry[which]["interval_95"]
-            axis.errorbar(
-                j,
-                median,
-                yerr=[[median - low], [high - median]],
-                fmt="o",
-                ms=5,
-                color=color,
-                mfc="white",
-                capsize=2,
-                zorder=4,
-            )
-        axis.set_xticks([0, 1], [name for name, _ in SOURCES])
-        axis.set_xlim(-0.6, 1.6)
-        axis.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-        axis.set_ylabel(f"peak, {40 * SHORT} ms minus ≥280 ms gap")
+                values = np.concatenate(groups)
+                mean = np.nanmean(values, 0)
+                sem = np.nanstd(values, 0, ddof=1) / np.sqrt(np.isfinite(values).sum(0))
+                axis.errorbar(
+                    gaps[~first],
+                    mean[~first],
+                    yerr=sem[~first],
+                    color=color,
+                    marker="o",
+                    ms=4,
+                    capsize=2,
+                    lw=1.4,
+                )
+                if first.any():
+                    axis.errorbar(
+                        gaps[first],
+                        mean[first],
+                        yerr=sem[first],
+                        color=color,
+                        marker="s",
+                        ms=4,
+                        capsize=2,
+                        mfc="white",
+                    )
+                # White face: one mouse or more has no value in this group.
+                partial = ~first & ~np.all([np.isfinite(g).any(0) for g in groups], 0)
+                axis.plot(
+                    gaps[partial],
+                    mean[partial],
+                    "o",
+                    ms=4,
+                    color=color,
+                    mfc="white",
+                    zorder=3,
+                )
+            axis.set_xticks(gaps, ticks)
+            axis.set_xlim(-0.5, len(gaps) - 0.5)
+            axis.set_xlabel("gap from the flash before (ms)")
+            axis.set_ylabel(f"flash peak {where} (÷ mean)")
+            axis.set_title(f"flash-excited units ({label(True)})", fontsize=8)
+            axis = axes[1]
+            for j, ((name, color), which) in enumerate(
+                zip(SOURCES, ("observed", "predicted"), strict=True)
+            ):
+                values = np.concatenate(
+                    by_mouse(
+                        data,
+                        lambda u: u["peak", key(SHORT)][j] - u["peak", key(LONG)][j],
+                        excited=True,
+                    )
+                )
+                axis.scatter(
+                    j + np.random.default_rng(j).uniform(-0.2, 0.2, len(values)),
+                    values,
+                    s=7,
+                    color=color,
+                    alpha=0.4,
+                    lw=0,
+                )
+                median, (low, high) = (
+                    entry[which]["median"],
+                    entry[which]["interval_95"],
+                )
+                axis.errorbar(
+                    j,
+                    median,
+                    yerr=[[median - low], [high - median]],
+                    fmt="o",
+                    ms=5,
+                    color=color,
+                    mfc="white",
+                    capsize=2,
+                    zorder=4,
+                )
+            axis.set_xticks([0, 1], [name for name, _ in SOURCES])
+            axis.set_xlim(-0.6, 1.6)
+            axis.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
+            axis.set_ylabel(f"peak, {40 * SHORT} ms minus ≥280 ms gap")
+
+        ticks = ["40", "80", "120", "160", "200", "240", "≥280", "first\nflash"]
+        short_long = f"{40 * SHORT} ms minus 280 ms or more"
+        gap_panels(
+            rows[3][:2],
+            GAP_KEYS,
+            lambda k: k,
+            ticks,
+            stats["adaptation"][short_long],
+            "in port",
+        )
+        gap_panels(
+            rows[5],
+            GAP_KEYS[:-1],
+            lambda k: ("after", k),
+            ticks[:-1],
+            stats["adaptation_after_exit"][short_long],
+            "after the exit",
+        )
         # e: residual in time.
         for axis, key in zip(rows[3][2:], EVENTS, strict=True):
             x = data[0]["times"][key][RESIDUAL_MS]
@@ -570,8 +733,54 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
         rows[3][3].sharey(rows[3][2])
         rows[3][2].set_title("all units, in port", fontsize=8)
         rows[3][3].set_title("all units", fontsize=8)
+        # f: the center entry; g: the center exit by the choice.
+        x = data[0]["times"][ENTRY][PSTH_MS]
+        low, leave, high = np.percentile(
+            np.concatenate([d["fixation_s"] for d in data]), [5, 50, 95]
+        )
+        for axis, excited, title in (
+            (rows[4][0], False, f"all units ({label()})"),
+            (rows[4][1], True, f"flash-excited ({label(True).split(',')[0]})"),
+        ):
+            curves(axis, x, ENTRY, "all", excited)
+            axis.axvspan(low, high, color=REFERENCE_COLOR, alpha=0.15, lw=0, zorder=0)
+            axis.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
+            axis.set_title(title, fontsize=8)
+            axis.set_xlabel(f"time from {ENTRY} (s)")
+        rows[4][0].set_ylabel("firing rate (÷ mean)")
+        rows[4][0].text(
+            leave + 0.02,
+            0.98,
+            "center exit",
+            color=REFERENCE_COLOR,
+            fontsize=6,
+            va="top",
+            rotation=90,
+            transform=rows[4][0].get_xaxis_transform(),
+        )
+        x = data[0]["times"]["center exit"][PSTH_MS]
+        for axis, side in zip(rows[4][2:], SIDES, strict=True):
+            curves(axis, x, "center exit", side)
+            trials = sum(d["side_trials"][side] for d in data)
+            axis.set_title(f"all units, {side} choices ({trials} trials)", fontsize=8)
+            axis.set_xlabel("time from center exit (s)")
+        rows[4][2].set_ylabel("firing rate (÷ mean)")
+        rows[4][3].sharey(rows[4][2])
+        for axis in rows[4]:
+            axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
         label_panels(
-            [rows[0][0], rows[1][0], rows[2][0], rows[3][0], rows[3][2]], x=-0.3, y=1.08
+            [
+                rows[0][0],
+                rows[1][0],
+                rows[2][0],
+                rows[3][0],
+                rows[3][2],
+                rows[4][0],
+                rows[4][2],
+                rows[5][0],
+            ],
+            x=-0.3,
+            y=1.08,
         )
     return figure
 
@@ -586,7 +795,7 @@ def main() -> None:
     args = parser.parse_args()
     model = dmat.MODEL
     if model is None:
-        raise SystemExit("Set THESIS_GLM_MODEL to M0, M1, M2 or M3.")
+        raise SystemExit("Set THESIS_GLM_MODEL to one of M0 to M6.")
     cache = OUT / model / "lean_checks_units.pkl"
     if args.replot:
         data = pickle.loads(cache.read_bytes())
