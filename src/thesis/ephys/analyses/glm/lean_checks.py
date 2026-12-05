@@ -56,7 +56,8 @@ measure, and each comparison is paired by unit.
   fraction of units with its sign, and where the mean curve is largest.
 - f: PSTH (10-ms bins) aligned to the center entry, -0.4 to 1.0 s; mean ± SEM
   over units. A 10-ms bin with less than a quarter of the trials is not
-  shown. JSON "fixation_suppression": for each unit, the rate ÷ mean rate in
+  shown. Grey band: the 5th to the 95th percentile of the center exit time
+  over the trials of all sessions; dashed line in it: the median. JSON "fixation_suppression": for each unit, the rate ÷ mean rate in
   the 0.3 s before the center entry and from 0.2 s after the entry to the
   center exit (each trial-bin weighted the same), and the paired difference
   (fixation minus before), observed and predicted, for all units and for the
@@ -296,6 +297,7 @@ def session(model: str, name: str) -> dict:
         "subject": name.split("_")[0],
         "units": units,
         "trials": len(trials),
+        "fixation_s": exit_s - entry_s,  # center entry to center exit, each trial
         "side_trials": {s: int(chosen.sum()) for s, chosen in side_sets.items()},
         "flashes": {
             " ".join(map(str, k)) if isinstance(k, tuple) else str(k): len(v)
@@ -547,7 +549,7 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
             for axis in axes:
                 axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
                 axis.set_xlabel(f"time from {key} (s)")
-            axes[0].set_ylabel("firing rate ÷ mean firing rate")
+            axes[0].set_ylabel("firing rate (÷ mean)")
         # Direct labels where the model is farthest above the observed curve
         # in the hold (after the flash response) and before the exit: observed
         # under, model over.
@@ -569,7 +571,7 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
             axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
             axis.set_title(key, fontsize=8)
             axis.set_xlabel("time from flash (ms)")
-        rows[2][0].set_ylabel("firing rate ÷ mean firing rate\n(flash-excited units)")
+        rows[2][0].set_ylabel("firing rate (÷ mean)\n(flash-excited units)")
         for axis in rows[2][1:3]:
             axis.sharey(rows[2][0])
         # The model is the upper curve before the flash, the observed the lower
@@ -612,7 +614,7 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
                 )
         axis.set_xticks([0.5, 3.5, 6.5], ["first", "later\nin port", "after\nexit"])
         axis.axhline(0, color=REFERENCE_COLOR, lw=0.6)
-        axis.set_ylabel("flash peak (÷ mean firing rate)")
+        axis.set_ylabel("flash peak (÷ mean)")
 
         # d, h: Anne's test, the peak by the gap from the flash before.
         def gap_panels(axes, keys, key, ticks, entry, where):
@@ -661,7 +663,7 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
             axis.set_xticks(gaps, ticks)
             axis.set_xlim(-0.5, len(gaps) - 0.5)
             axis.set_xlabel("gap from the flash before (ms)")
-            axis.set_ylabel(f"flash peak {where} (÷ mean firing rate)")
+            axis.set_ylabel(f"flash peak {where} (÷ mean)")
             axis.set_title(f"flash-excited units ({label(True)})", fontsize=8)
             axis = axes[1]
             for j, ((name, color), which) in enumerate(
@@ -733,21 +735,36 @@ def plot(model: str, data, stats: dict) -> plt.Figure:
         rows[3][3].set_title("all units", fontsize=8)
         # f: the center entry; g: the center exit by the choice.
         x = data[0]["times"][ENTRY][PSTH_MS]
+        low, leave, high = np.percentile(
+            np.concatenate([d["fixation_s"] for d in data]), [5, 50, 95]
+        )
         for axis, excited, title in (
             (rows[4][0], False, f"all units ({label()})"),
             (rows[4][1], True, f"flash-excited ({label(True).split(',')[0]})"),
         ):
             curves(axis, x, ENTRY, "all", excited)
+            axis.axvspan(low, high, color=REFERENCE_COLOR, alpha=0.15, lw=0, zorder=0)
+            axis.axvline(leave, color=REFERENCE_COLOR, ls="--", lw=0.8)
             axis.set_title(title, fontsize=8)
             axis.set_xlabel(f"time from {ENTRY} (s)")
-        rows[4][0].set_ylabel("firing rate ÷ mean firing rate")
+        rows[4][0].set_ylabel("firing rate (÷ mean)")
+        rows[4][0].text(
+            leave + 0.02,
+            0.98,
+            "center exit",
+            color=REFERENCE_COLOR,
+            fontsize=6,
+            va="top",
+            rotation=90,
+            transform=rows[4][0].get_xaxis_transform(),
+        )
         x = data[0]["times"]["center exit"][PSTH_MS]
         for axis, side in zip(rows[4][2:], SIDES, strict=True):
             curves(axis, x, "center exit", side)
             trials = sum(d["side_trials"][side] for d in data)
             axis.set_title(f"all units, {side} choices ({trials} trials)", fontsize=8)
             axis.set_xlabel("time from center exit (s)")
-        rows[4][2].set_ylabel("firing rate ÷ mean firing rate")
+        rows[4][2].set_ylabel("firing rate (÷ mean)")
         rows[4][3].sharey(rows[4][2])
         for axis in rows[4]:
             axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)

@@ -221,7 +221,7 @@ def draw(sessions: list[dict], stats: dict, output: Path, figsize=(7.4, 4.3)) ->
                 axis.set_xlabel(f"time from the {event} (ms)")
             units = sum(stats[kind]["units"].values())
             row[0].set_title(f"{text} units ({units})", fontsize=8, loc="left")
-            row[0].set_ylabel("firing rate\n÷ mean firing rate")
+            row[0].set_ylabel("firing rate (÷ mean)")
             # The difference of the half-change times, for each alignment.
             axis = row[2]
             axis.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)

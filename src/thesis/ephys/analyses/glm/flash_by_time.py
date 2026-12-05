@@ -339,7 +339,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                 )
             axis.set_xlabel("time from the flash (ms)")
             axis.set_title(f"{name}, all gaps", fontsize=8, color=PERIOD_COLORS[name])
-        trace_axes[0].set_ylabel("firing rate (/ mean firing rate)")
+        trace_axes[0].set_ylabel("firing rate (÷ mean)")
 
         # c: the peak of each unit by time bin, both periods.
         width = 0.18 * bin_ms
@@ -438,7 +438,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
             va="bottom",
             fontsize=6.5,
         )
-        strip.set_ylabel("flash peak (/ mean firing rate)")
+        strip.set_ylabel("flash peak (÷ mean)")
 
         # d, e: the pooled median at each gap.
         styles = {"40": ("-", "full"), "80": ("--", "none"), "80+": (":", "full")}
@@ -493,7 +493,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                     fontsize=6,
                 )
             axis.set_title(f"{name}, by gap", fontsize=8, color=color)
-            axis.set_ylabel("flash peak (/ mean firing rate)")
+            axis.set_ylabel("flash peak (÷ mean)")
         for axis in [strip, *gap_axes]:
             axis.set_xlim(-0.5 * bin_ms, (n_bins + 0.4) * bin_ms)
             ticks = np.arange(0, n_bins * bin_ms + 1, 200)
@@ -560,7 +560,7 @@ def draw_gap_block(figure, sessions, kind: str, n_bins: int, labels, legend=True
         " by the gap from the flash before",
         fontsize=8,
     )
-    figure.supylabel("firing rate (/ mean firing rate)", fontsize=8)
+    figure.supylabel("firing rate (÷ mean)", fontsize=8)
     figure.supxlabel("time from the flash (ms)", fontsize=8)
     return axes[0][0]
 
