@@ -1,13 +1,16 @@
 """Shared figure style: one rc style, one color for each concept, a marker
 for each mouse, panel letters, and SVG output. Every analysis figure uses these."""
 
+import re
 import string
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import cycler
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from scipy.stats import gaussian_kde
 
 # One color for one concept in every figure, and color is used for nothing
@@ -502,6 +505,9 @@ def mouse_strip(
     return stats
 
 
+PANEL_LETTER_GID = "panel-letter"
+
+
 def label_panels(axes, x: float = -0.14, y: float = 1.05) -> None:
     """Put bold lowercase panel letters above and left of each axis."""
     for letter, axis in zip(string.ascii_lowercase, axes, strict=False):
@@ -516,6 +522,7 @@ def label_panels(axes, x: float = -0.14, y: float = 1.05) -> None:
             va="bottom",
             fontweight="bold",
             fontsize=10,
+            gid=PANEL_LETTER_GID,
         )
 
 
@@ -534,8 +541,92 @@ def figure_path(path: Path) -> Path:
     return path
 
 
+class FigureRuleWarning(UserWarning):
+    """A saved figure breaks one of the figure rules of `figure_problems`."""
+
+
+# A short, stable output name: no analysis options encoded in it.
+_OUTPUT_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+
+def _panel_axes(figure) -> list:
+    """The axes that are panels: visible, with axes drawn, not colorbars or twins."""
+    panels = []
+    for axis in figure.axes:
+        if not axis.get_visible() or not axis.axison or hasattr(axis, "_colorbar"):
+            continue
+        if any(other in panels for other in axis._twinned_axes.get_siblings(axis)):
+            continue
+        panels.append(axis)
+    return panels
+
+
+def figure_problems(figure, output: Path | None = None) -> list[str]:
+    """Return the figure rules that `figure` breaks, one sentence each.
+
+    Rules: no overall title; series labeled directly (no legend); spines at
+    their default positions (`separate_axes` only shortens them); bold
+    lowercase panel letters above and left of each panel, outside it, when
+    there are two or more panels; no two text labels overlap; and a short
+    output name.
+    """
+    problems = []
+    if figure._suptitle is not None and figure._suptitle.get_text():
+        problems.append("has an overall figure title (suptitle)")
+    if figure.legends or any(axis.get_legend() for axis in figure.axes):
+        problems.append("has a legend: label each series directly in its color")
+    for axis in figure.axes:
+        if axis.name != "rectilinear" or hasattr(axis, "_colorbar"):
+            continue
+        for side, spine in axis.spines.items():
+            if spine.get_visible() and spine.get_position() != ("outward", 0.0):
+                problems.append(f"moves the {side} spine off its default position")
+    letters = [t for t in figure.findobj(plt.Text) if t.get_gid() == PANEL_LETTER_GID]
+    if len(_panel_axes(figure)) >= 2 and not letters:
+        problems.append("has two or more panels and no panel letters (`label_panels`)")
+    for text in letters:
+        x, y = text.get_position()
+        if not (text.get_text().islower() and text.get_fontweight() == "bold"):
+            problems.append(f"panel letter {text.get_text()!r} is not bold lowercase")
+        if 0 <= x <= 1 and 0 <= y <= 1:
+            problems.append(f"panel letter {text.get_text()!r} is inside the panel")
+    problems += _overlapping_labels(figure)
+    if output is not None and not _OUTPUT_NAME.fullmatch(Path(output).stem):
+        problems.append(f"output name {Path(output).stem!r} is not short and stable")
+    return problems
+
+
+def _overlapping_labels(figure) -> list[str]:
+    """Return the pairs of visible text labels (not tick labels) that overlap."""
+    if not hasattr(figure.canvas, "get_renderer"):  # a figure closed by plt.close
+        FigureCanvasAgg(figure)
+    figure.draw_without_rendering()
+    renderer = figure.canvas.get_renderer()
+    texts = [
+        t
+        for axis in figure.axes
+        for t in (*axis.texts, axis.title, axis._left_title, axis._right_title)
+    ] + list(figure.texts)
+    texts = [t for t in texts if t.get_visible() and t.get_text().strip()]
+    boxes = [t.get_window_extent(renderer) for t in texts]
+    found = []
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            if boxes[i].overlaps(boxes[j]):
+                found.append(
+                    f"labels {texts[i].get_text()!r} and {texts[j].get_text()!r} overlap"
+                )
+    return found
+
+
 def save_figure(figure, output: Path) -> Path:
-    """Save as SVG in the figure tree (`figure_path`), and close."""
+    """Save as SVG in the figure tree (`figure_path`), and close.
+
+    Warns (`FigureRuleWarning`) for each rule of `figure_problems` the figure
+    breaks; the figure is still saved so the researcher can look at it.
+    """
+    for problem in figure_problems(figure, output):
+        warnings.warn(f"{output}: {problem}", FigureRuleWarning, stacklevel=2)
     output = figure_path(output)
     svg = output.with_suffix(".svg")
     figure.savefig(svg, bbox_inches="tight")
