@@ -9,9 +9,13 @@ Comparison: the flash kernels of the model (`MODEL_TERMS`): M0 one kernel for
 every flash (`dmat.FLASH_COMMON`); M1 the first flash and the other flashes;
 M2 the first flash, the later flashes in port and the flashes after the exit;
 M3 as M2, with the first flash after the exit apart from the later ones;
-M4 and M5 the flash kernels of M2, M6 those of M3.
-Each is 8 raised cosines over 0-150 ms. No new fit. The y axis is the same for
-all models (`Y_LIMITS`).
+M4 and M5 the flash kernels of M2, M6 those of M3; M5_250, M5_350 and
+M5_500 those of M2, longer; M5_500_LOG12 and M5_500_LOG16 those of M5_500
+with 12 or 16 log-spaced cosines. Each is 8 raised cosines over 0-150 ms (M5_xxx:
+13, 18, 26 over 0-xxx ms); the time axis ends at the end of the kernel
+(`dmat.FLASH_WINDOW_S` of the model), and a longer kernel has a dashed line at
+150 ms, where the M5 kernels end. No new fit. The y axis is the same for all
+models (`Y_LIMITS`).
 
 Task kernels (Alex Huk, 2026-12-01: what is the fixation suppression, and
 what do a fixation term and the choice terms take up?):
@@ -29,8 +33,10 @@ what do a fixation term and the choice terms take up?):
 - `--compare M2` (with THESIS_GLM_MODEL=M5): the flash kernels of the two
   models on the same axes, one row per flash term of both models, the same
   three unit groups (m2 gray, m5 in the color of the term). Shows how the
-  flash kernels change when the task terms are in. Figure
-  flash_kernels_vs_m2.svg; no JSON.
+  flash kernels change when the task terms are in. With THESIS_GLM_MODEL=M5_500
+  and `--compare M5`: how the kernels change when they are longer (the m5
+  kernels end at 150 ms). With THESIS_GLM_MODEL=M5_500_LOG12 and
+  `--compare M5_500`: how the kernels change with log-spaced bases. Figure flash_kernels_vs_<model>.svg; no JSON.
 
 - Kernel of a term: its basis times its weights from the final refit of each
   unit, with each weight divided by the scale of its z-scored column
@@ -51,13 +57,16 @@ what do a fixation term and the choice terms take up?):
 Writes figures/glm_lean/<model>/kernels.svg and
 results/glm_lean/<model>/kernels.json
 (for each unit group and kernel: the largest and smallest value and their
-times, the window peak of `peaks.window_peak`, the value at 0 and 150 ms; the
+times, the window peak of `peaks.window_peak`, the value at 0 and 150 ms and
+at the end of the kernel (`end_ms`); the
 units of each mouse; for M4 to M6 also "task_kernels": for each unit group
 and task kernel the largest and smallest value and their times (s), the value
 at 0 and at the end of the kernel), and for M4 to M6 the task-kernel figures:
 
     THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.lean_kernels
     THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M2
+
+    THESIS_GLM_MODEL=M5_500 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M5
 
 (The other models the same way.)
 """
@@ -104,8 +113,11 @@ GROUPS = {
 LABEL_GROUP = "suppressed"  # the kernel labels are drawn once, in this panel
 EXIT_FIRST_COLOR = "#005A40"  # darker than the after-exit green, legible as text
 Y_LIMITS = (-1.25, 1.1)  # the same for every model, set to hold all of them
+END = "end"
+M5_END_MS = 150  # the end of the M5 flash kernels, marked in the longer ones
 # Model: {term: (label, color, label position (ms, Δ log rate, alignment))}.
 # The positions are set by eye so that no label touches a line or an SEM band.
+# A position at `END` ms is at the end of the flash kernel of the model.
 # Blue (visual) is a kernel for flashes of both periods; dark green is the
 # first flash after the exit (green: after the exit).
 MODEL_TERMS = {
@@ -113,7 +125,7 @@ MODEL_TERMS = {
         dmat.FLASH_COMMON: (
             "every flash",
             CONCEPT_COLORS["visual"],
-            (150, 0.12, "right"),
+            (END, 0.12, "right"),
         ),
     },
     "M1": {
@@ -121,7 +133,7 @@ MODEL_TERMS = {
         dmat.FLASH_OTHER: (
             "other flashes",
             CONCEPT_COLORS["visual"],
-            (150, 0.12, "right"),
+            (END, 0.12, "right"),
         ),
     },
     "M2": {
@@ -134,7 +146,7 @@ MODEL_TERMS = {
         dmat.FLASH_POST_EXIT: (
             "flashes after the exit",
             PERIOD_COLORS["after exit"],
-            (150, 0.12, "right"),
+            (END, 0.12, "right"),
         ),
     },
     "M3": {
@@ -147,12 +159,12 @@ MODEL_TERMS = {
         dmat.FLASH_EXIT_FIRST: (
             "first flash after the exit",
             EXIT_FIRST_COLOR,
-            (150, 0.3, "right"),
+            (END, 0.3, "right"),
         ),
         dmat.FLASH_EXIT_LATER: (
             "later flashes after the exit",
             PERIOD_COLORS["after exit"],
-            (150, 0.12, "right"),
+            (END, 0.12, "right"),
         ),
     },
 }
@@ -168,9 +180,19 @@ MODEL_TERMS["M6"] = {
     dmat.FLASH_LATER_IN_PORT: (
         "later flashes in port",
         PERIOD_COLORS["in port"],
-        (150, -1.13, "right"),
+        (END, -1.13, "right"),
     ),
 }
+# M5 with longer flash kernels: the labels of M2, stacked at the right end,
+# above the kernels (near 0 there), under the mouse count. Set again by eye
+# once the fits exist.
+for _model in ("M5_250", "M5_350", "M5_500", "M5_500_LOG12", "M5_500_LOG16"):
+    MODEL_TERMS[_model] = {
+        term: (label, color, (END, y, "right"))
+        for (term, (label, color, _)), y in zip(
+            MODEL_TERMS["M2"].items(), (0.55, 0.4, 0.25)
+        )
+    }
 # Task kernels of M4 to M6, by the names of `dmat.PORT_ENTRY`,
 # `dmat.CHOICE_LEFT` and `dmat.CHOICE_RIGHT` (strings here, so that this module
 # imports with a `dmat` that does not have them). The fixation is a task term
@@ -395,6 +417,8 @@ def plot_compare(other: str) -> None:
     this, that = load(dmat.MODEL, terms), load(other, terms)
     if this["units"] != that["units"]:
         raise ValueError(f"{dmat.MODEL} and {other} were fit on different units.")
+    # The longer flash kernel of the two models (ms).
+    end = 1000 * max(MODELS[m]["FLASH_WINDOW_S"] for m in (dmat.MODEL, other))
     with plt.rc_context({**FIGURE_STYLE, "font.size": 11}):
         fig, axes = plt.subplots(
             len(terms),
@@ -408,6 +432,8 @@ def plot_compare(other: str) -> None:
         for row, (term, (label, color, _)) in zip(axes, terms.items()):
             for ax, group in zip(row, GROUPS):
                 ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
+                if end > M5_END_MS:
+                    ax.axvline(M5_END_MS, color=REFERENCE_COLOR, ls="--", lw=0.6)
                 for loaded, c in ((that, COMPARE_COLOR), (this, color)):
                     unit_curves(
                         ax, loaded["lags"][term], loaded["curves"][group][term], c
@@ -432,7 +458,7 @@ def plot_compare(other: str) -> None:
             ax.text(-0.12, 1.08, letter, transform=ax.transAxes, weight="bold")
         for ax in axes[-1]:
             ax.set_xlabel("time from the flash (ms)")
-        axes[0, 0].set_xlim(0, 150)
+        axes[0, 0].set_xlim(0, end)
         axes[0, 0].set_ylim(Y_LIMITS)
         print(save_figure(fig, OUT / dmat.MODEL / f"flash_kernels_vs_{other.lower()}"))
 
@@ -473,6 +499,7 @@ def main() -> None:
     if len(lags) < 100:
         raise ValueError("The flash terms were not read as kernels.")
 
+    end = 1000 * dmat.FLASH_WINDOW_S
     report = {
         "model": dmat.MODEL,
         "reconstruction_error_relative_to_kernel_max": check,
@@ -492,9 +519,21 @@ def main() -> None:
                 "kernels": {},
             }
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
+            if end > M5_END_MS:
+                ax.axvline(M5_END_MS, color=REFERENCE_COLOR, ls="--", lw=0.6)
+                if group == LABEL_GROUP:
+                    ax.text(
+                        M5_END_MS + 5,
+                        Y_LIMITS[0] + 0.05,
+                        "end of the m5 kernels",
+                        color=REFERENCE_COLOR,
+                        fontsize=9,
+                        va="bottom",
+                    )
             for term, (label, color, (x, y, ha)) in terms.items():
                 mean = unit_curves(ax, lags, curves[group][term], color)
                 if group == LABEL_GROUP:
+                    x = end if x == END else x
                     ax.text(x, y, label, color=color, ha=ha, va="center")
                 top = int(np.argmax(mean))
                 low = int(np.argmin(mean))
@@ -507,8 +546,10 @@ def main() -> None:
                     "window_peak": float(window_peak(mean, lags)),
                     "at_0_ms": float(mean[0]),
                     "at_150_ms": float(np.interp(150, lags, mean)),
+                    "end_ms": end,
+                    "at_end": float(np.interp(end, lags, mean)),
                 }
-            ax.set_xlim(0, 150)
+            ax.set_xlim(0, end)
             ax.set_ylim(Y_LIMITS)
             ax.set_xlabel("time from the flash (ms)")
             ax.set_title(f"{title}: {units} units", fontsize=11)

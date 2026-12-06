@@ -55,6 +55,12 @@ VIDEO_COMPONENT_COUNTS = (10,)
 # Flash kernel: this long after each flash, with this many bases.
 FLASH_WINDOW_S = 0.15
 FLASH_BASES = 8
+# None: the flash bases are linear (even in t). A number: they are even in
+# log(t + this stretch), as `StretchedCosineBasis`, close together after the
+# flash and wider later. Alex Huk (2026-12-05): a log basis assumes that the
+# time scale broadens over time; which spacing works better is an empirical
+# question, so try both.
+FLASH_LOG_STRETCH_S = None
 # The flash kernel by the gap from the flash before: one kernel for each gap
 # class, and no common kernel. A class is the flashes with a gap up to its
 # limit; the last class has the longer gaps and the first flash of a trial,
@@ -308,7 +314,7 @@ CHOICE_RIGHT = "choice_right"
 CHOICE_WINDOW_S = 1.05
 CHOICE_BASES = 8
 # The name of the lean model of `lean.MODELS` that this design is, else None
-# (the full design). `THESIS_GLM_MODEL` (M0 to M6) sets that model for a
+# (the full design). `THESIS_GLM_MODEL` (a name of `lean.MODELS`) sets that model for a
 # whole run, also in the worker processes, which import this module again.
 MODEL = None
 if os.environ.get("THESIS_GLM_MODEL"):
@@ -585,7 +591,13 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
     # Most flashes are 40 ms apart. Linear spacing keeps resolution across the
     # short response window instead of spending log-spaced bases below 10 ms.
     binwidth_s = None if defer else BINWIDTH_S
-    flash = RaisedCosineBasis(FLASH_BASES, 0, FLASH_WINDOW_S + BINWIDTH_S, binwidth_s)
+    flash = (
+        RaisedCosineBasis(FLASH_BASES, 0, FLASH_WINDOW_S + BINWIDTH_S, binwidth_s)
+        if FLASH_LOG_STRETCH_S is None
+        else StretchedCosineBasis(
+            FLASH_BASES, FLASH_WINDOW_S + BINWIDTH_S, binwidth_s, FLASH_LOG_STRETCH_S
+        )
+    )
     withdrawal = RaisedCosineBasis(
         WITHDRAWAL_BASES,
         WITHDRAWAL_PRE_S + BINWIDTH_S * (WITHDRAWAL_PRE_S > 0),

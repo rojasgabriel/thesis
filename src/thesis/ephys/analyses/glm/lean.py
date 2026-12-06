@@ -1,4 +1,4 @@
-"""Seven lean designs of the V1 GLM, from the simplest up.
+"""Twelve lean designs of the V1 GLM, from the simplest up.
 
 Question: how much of the V1 spiking does the flash response alone predict,
 and does the response to a flash depend on its place in the trial (the first
@@ -10,7 +10,7 @@ change at the exit? The rule of this rebuild (2026-11-30, Alex Huk): no
 interaction terms, no long or held (square-wave) task regressors, each event in
 exactly one term of its family; finite event kernels are allowed.
 
-Comparison: seven models, each with an intercept, the flash kernels and the
+Comparison: twelve models, each with an intercept, the flash kernels and the
 strictly past spike history of the unit, and no motion energy and no session
 drift. M0 to M3 have no task terms:
 
@@ -40,8 +40,24 @@ M4 against M2 is the effect of the port-entry kernel, M5 against M4 that of
 the choice kernels, and M6 against M5 that of the split of the flashes after
 the exit, with the task kernels in the model.
 
-The flash kernels have the basis of the flash kernel of the full design (8 raised
-cosines over 150 ms). Unit selection, trial selection and exclusions, the
+M5_250, M5_350, M5_500 (2026-12-05, asked by Alex Huk): M5 with longer flash
+kernels, 250, 350 and 500 ms (13, 18 and 26 raised cosines, the spacing of
+about 19 ms of `flash_length_grid.py`). Question: the M5 kernels are still
+below 0 at 150 ms, where they are cut. Does a longer kernel, with room for a
+suppressive flank, give the smaller response to a flash after a short gap from
+the flash before? M5_xxx against M5 is the effect of the kernel length.
+
+M5_500_LOG12, M5_500_LOG16 (2026-12-05, asked by Alex Huk): M5_500 with 12 or
+16 raised cosines that are even in log(t + 0.05 s) (`dmat.FLASH_LOG_STRETCH_S`),
+not in t. The peaks are close together after the flash and wider later
+(LOG12: 0, 12, 27, 46, 70, 99, 135 ... 500 ms; LOG16: 0, 9, 19, 31, 45, 61, 80,
+103, 130 ... 500 ms). Alex Huk: a log basis assumes that the time scale
+broadens over time; which spacing works better is an empirical question.
+M5_500_LOGxx against M5_500 is the effect of the spacing at the same kernel
+length.
+
+The flash kernels of M0 to M6 have the basis of the flash kernel of the full
+design (8 raised cosines over 150 ms). Unit selection, trial selection and exclusions, the
 alignment to the first flash, the window, the constant-rate baseline, the
 whole-trial split and folds, and the sampling unit (the unit) are those of
 `fit.py`, which is the same for every design.
@@ -79,6 +95,9 @@ _LEAN = {
     "TURN_DIRECTION_TERM": False,
     "PORT_ENTRY_KERNEL": False,
     "CHOICE_KERNELS": False,
+    "FLASH_WINDOW_S": 0.15,
+    "FLASH_BASES": 8,
+    "FLASH_LOG_STRETCH_S": None,
 }
 MODELS: dict[str, dict] = {
     "M0": {**_LEAN, "MODEL": "M0", "FLASH_CLASS_RULE": "gap"},
@@ -89,3 +108,17 @@ MODELS: dict[str, dict] = {
 MODELS["M4"] = {**MODELS["M2"], "MODEL": "M4", "PORT_ENTRY_KERNEL": True}
 MODELS["M5"] = {**MODELS["M4"], "MODEL": "M5", "CHOICE_KERNELS": True}
 MODELS["M6"] = {**MODELS["M5"], "MODEL": "M6", "FLASH_CLASS_RULE": "period_first"}
+for _ms, _bases in ((250, 13), (350, 18), (500, 26)):
+    MODELS[f"M5_{_ms}"] = {
+        **MODELS["M5"],
+        "MODEL": f"M5_{_ms}",
+        "FLASH_WINDOW_S": _ms / 1000,
+        "FLASH_BASES": _bases,
+    }
+for _bases in (12, 16):
+    MODELS[f"M5_500_LOG{_bases}"] = {
+        **MODELS["M5_500"],
+        "MODEL": f"M5_500_LOG{_bases}",
+        "FLASH_BASES": _bases,
+        "FLASH_LOG_STRETCH_S": 0.05,
+    }
