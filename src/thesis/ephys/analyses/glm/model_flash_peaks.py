@@ -321,7 +321,7 @@ def plot_peaks(rows, summary, name="model_without_terms"):
                 va="bottom",
                 fontsize=8,
             ).set_in_layout(False)
-            axes[row, 0].set_ylabel("peak, first after exit\n(÷ mean rate)")
+            axes[row, 0].set_ylabel("peak, first after exit\n(÷ mean)")
             # The pooled median increase of the units in each version.
             a = axes[row, 4]
             xs = np.arange(len(VERSIONS))
@@ -344,7 +344,7 @@ def plot_peaks(rows, summary, name="model_without_terms"):
             a.axhline(0, color="0.6", ls="--", lw=0.8)
             a.set_xticks(xs, VERSIONS, rotation=40, ha="right", fontsize=6.5)
             a.set_xlim(-0.5, len(VERSIONS) - 0.5)
-            a.set_ylabel("median increase in peak\n(÷ mean rate)")
+            a.set_ylabel("median increase in peak\n(÷ mean)")
         label_panels(axes[:, 0], x=-0.3, y=1.1)
         return save_figure(fig, OUT / name)
 
@@ -368,7 +368,7 @@ def plot_traces(data):
             period = "after exit" if k == "first after exit" else "in port"
             a.set_title(k, fontsize=9, color=PERIOD_COLORS[period])
             a.set_xlabel("time from flash (ms)")
-        ax[0].set_ylabel("rate ÷ mean rate")
+        ax[0].set_ylabel("firing rate (÷ mean)")
         ax[0].text(
             0.03,
             0.95,

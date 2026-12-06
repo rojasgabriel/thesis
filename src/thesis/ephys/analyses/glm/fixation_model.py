@@ -284,7 +284,7 @@ def main() -> None:
                 f"{group}\n{units} units, {len(sessions)} mice", fontsize=8, loc="left"
             )
         for axis in axes[:, 0]:
-            axis.set_ylabel("rate ÷ mean rate")
+            axis.set_ylabel("firing rate (÷ mean)")
         axes[0, 0].set_ylim(bottom=0)
         # Direct labels at the right end of the first exit panel.
         for y, (label, color) in zip((0.16, 0.04), VERSIONS.items(), strict=True):

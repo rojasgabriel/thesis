@@ -323,7 +323,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
         gap_axes = [figure.add_subplot(grid[2, p]) for p in range(2)]
         gap_axes[1].sharey(gap_axes[0])
 
-        # a, b: the mean rate (/ mean rate) ± SEM over units, by time bin.
+        # a, b: the mean rate (÷ mean) ± SEM over units, by time bin.
         for axis, name in zip(trace_axes, PERIODS, strict=True):
             drawn = plot_traces(axis, sessions, "excited", name, "all", n_bins)
             for line, (b, color, units) in enumerate(drawn):

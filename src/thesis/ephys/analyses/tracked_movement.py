@@ -688,7 +688,7 @@ def plot(
         )
         ax.set_xlabel("\nin port, days between sessions (GRB064)")
         ax.set_ylabel(
-            "true change of the flash response\n(root mean square over units, ÷ mean rate)"
+            "true change of the flash response\n(root mean square over units, ÷ mean)"
         )
         for kind, y in zip(KINDS, (0.95, 0.85), strict=True):
             ax.text(
@@ -832,7 +832,7 @@ def plot(
         lim = float(np.nanpercentile(np.abs(values), 98))
         ax.set_ylim(-lim, lim)
         ax.set_xlim(-0.6, 3.7)
-        ax.set_ylabel("20–40 ms response, left − right turn\n(÷ mean rate)")
+        ax.set_ylabel("20–40 ms response, left − right turn\n(÷ mean)")
         ax.set_xlabel(
             f"one point per unit ({int(np.sum(np.abs(values) > lim))} past the axes)"
         )
@@ -882,7 +882,7 @@ def plot(
             f"{report['movement_time']['unit_values_past_axes']} values past the axes"
         )
         ax.set_ylabel(
-            "movement change of the flash response\n(after exit − in port, ÷ mean rate)"
+            "movement change of the flash response\n(after exit − in port, ÷ mean)"
         )
 
         # f: spike type
@@ -915,7 +915,7 @@ def plot(
         ax.set_ylim(-lim, lim)
         ax.set_xlim(-0.6, 3.7)
         ax.set_ylabel(
-            "movement change of the flash response\n(all sessions pooled, ÷ mean rate)"
+            "movement change of the flash response\n(all sessions pooled, ÷ mean)"
         )
         ax.set_xlabel(
             f"spike duration < or ≥ {threshold:.2f} ms "

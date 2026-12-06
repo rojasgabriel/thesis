@@ -271,7 +271,7 @@ def main() -> None:
             [40, 160, 280, 400, 520, 650],
             ["40", "160", "280", "400", "520", "first\nof trial"],
         )
-        axis.set_ylabel("flash peak (/ mean rate)")
+        axis.set_ylabel("flash peak (÷ mean)")
         axis.set_ylim(bottom=min(0, (mean - half).min() * 1.1))
         print(save_figure(figure, OUT / "flash_recovery"))
     (OUT / "flash_recovery.json").write_text(json.dumps(report, indent=1))

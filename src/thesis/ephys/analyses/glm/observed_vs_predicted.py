@@ -407,7 +407,7 @@ def plot(mouse: str, table: pd.DataFrame, terms: list, report: dict) -> Path:
             .sum()
         )
         ax.set_ylabel(
-            "flash response after exit − in port\n(÷ mean rate; below 0 = deeper dip)"
+            "flash response after exit − in port\n(÷ mean; below 0 = deeper dip)"
         )
         ax.set_xlabel(
             f"{len(table)} tracked units, {report['days']} days, 1 mouse"

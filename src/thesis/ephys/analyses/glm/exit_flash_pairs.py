@@ -320,7 +320,7 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
             a.text(*xy, NAMES[k], color=c, va=va, fontsize=7)
         a.axvline(0, color="0.6", ls="--", lw=0.7)
         a.set_xlabel("time from flash (ms)")
-        a.set_ylabel("rate ÷ mean rate")
+        a.set_ylabel("firing rate (÷ mean)")
         units = sum(len(d["exc"]) for d in data)
         a.text(
             0,
@@ -354,8 +354,8 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
         a.set_xlim(lo - 0.2, hi + 0.3)
         a.set_ylim(lo - 0.2, hi + 0.3)
         a.set_aspect("equal")
-        a.set_xlabel("peak in port (÷ mean rate)")
-        a.set_ylabel("peak after exit (÷ mean rate)")
+        a.set_xlabel("peak in port (÷ mean)")
+        a.set_ylabel("peak after exit (÷ mean)")
         a.text(
             0,
             1.02,
@@ -382,7 +382,7 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
             ),
         )
         a.axhline(0, color="0.6", ls="--", lw=0.8)
-        a.set_ylabel("peak after exit − in port (÷ mean rate)")
+        a.set_ylabel("peak after exit − in port (÷ mean)")
         label_panels(ax, x=-0.18, y=1.04)
         fig.tight_layout()
         return save_figure(fig, OUT / name)
@@ -428,7 +428,7 @@ def plot_by_gap(data, report):
         a.set_xticks(xs, [f"{g}" for g in GAPS[:-1]] + [f"{GAPS[-1]}+"])
         a.set_xlim(-0.3, len(GAPS) + 0.2)
         a.set_xlabel("gap from the flash before (ms)")
-        a.set_ylabel("flash peak ÷ mean rate")
+        a.set_ylabel("flash peak (÷ mean)")
         a.text(
             0,
             1.02,
@@ -503,7 +503,7 @@ def plot_side(data, report):
                 va="bottom",
             )
             if j == 0:
-                a.set_ylabel("rate ÷ mean rate")
+                a.set_ylabel("firing rate (÷ mean)")
             x, y = peaks_[-1], peaks_[1]
             mk = mouse_marker(d["subject"], j)
             ax[-1].scatter(x, y, marker=mk, s=22, color="0.3", alpha=POINT_ALPHA, lw=0)
@@ -525,8 +525,8 @@ def plot_side(data, report):
         lo, hi = lim[0] - pad, lim[1] + pad
         s.plot([lo, hi], [lo, hi], color="0.6", ls="--", lw=0.8)
         s.set(xlim=(lo, hi), ylim=(lo, hi), aspect="equal")
-        s.set_xlabel("peak, left turn (÷ mean rate)", color=SIDES[-1][1])
-        s.set_ylabel("peak, right turn (÷ mean rate)", color=SIDES[1][1])
+        s.set_xlabel("peak, left turn (÷ mean)", color=SIDES[-1][1])
+        s.set_ylabel("peak, right turn (÷ mean)", color=SIDES[1][1])
         label_panels(ax, x=-0.18, y=1.04)
         fig.tight_layout()
         return save_figure(fig, OUT / "exit_flash_side_psth")
