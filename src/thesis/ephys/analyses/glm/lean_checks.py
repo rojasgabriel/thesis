@@ -1,6 +1,6 @@
 """Compare the held-out prediction of one lean GLM with the recorded activity.
 
-Question: where is a lean model (`lean.py`: M0 to M6) systematically off?
+Question: where is a lean model (`lean.MODELS`) systematically off?
 Anne and Alex (2026-11-30): judge a model by its predicted activity against
 the data, not by D² or bits per spike, and add a term only where the model is
 off. Anne's test of spike history: the response to a flash is smaller after a
@@ -795,7 +795,7 @@ def main() -> None:
     args = parser.parse_args()
     model = dmat.MODEL
     if model is None:
-        raise SystemExit("Set THESIS_GLM_MODEL to one of M0 to M6.")
+        raise SystemExit("Set THESIS_GLM_MODEL to a model of lean.MODELS.")
     cache = OUT / model / "lean_checks_units.pkl"
     if args.replot:
         data = pickle.loads(cache.read_bytes())
