@@ -954,9 +954,7 @@ def pooled_units(ax, moves: list) -> dict:
         f"({cut} gray intervals pass the axes); dotted: pooled median; "
         "open: median of each mouse"
     )
-    ax.set_ylabel(
-        "movement modulation: flash response\nafter exit − in port (÷ mean rate)"
-    )
+    ax.set_ylabel("movement modulation: flash response\nafter exit − in port (÷ mean)")
     stats["gray_intervals_past_axes"] = int(cut)
     return stats
 

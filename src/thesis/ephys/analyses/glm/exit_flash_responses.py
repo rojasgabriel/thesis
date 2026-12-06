@@ -626,9 +626,9 @@ def main() -> None:
             axis.set_xticks([*gap_x, len(GAPS) + 0.2], [*GAP_LABELS, "first\nof trial"])
             axis.set_xlabel("gap from the flash before (ms)")
         word = "dip" if dip else "peak"
-        peak_axis.set_ylabel(f"flash {word} (/ mean rate)")
+        peak_axis.set_ylabel(f"flash {word} (÷ mean)")
         latency_axis.set_ylabel(f"{word} latency (ms)")
-        miss_axis.set_ylabel(f"observed − model + noise\n{word} (/ mean rate)")
+        miss_axis.set_ylabel(f"observed − model + noise\n{word} (÷ mean)")
         miss_axis.axhline(0, color=REFERENCE_COLOR, lw=0.8)
         for row, group in enumerate(GROUPS):
             peak_axis.text(

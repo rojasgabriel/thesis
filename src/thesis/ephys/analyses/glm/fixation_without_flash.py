@@ -222,7 +222,9 @@ def main() -> None:
                 axis.set_ylim(bottom=0)
                 axis.set_xlabel(xlabel)
                 if offset == 0:
-                    axis.set_ylabel("rate ÷ mean rate" if unit is None else "spikes/s")
+                    axis.set_ylabel(
+                        "firing rate (÷ mean)" if unit is None else "spikes/s"
+                    )
                     axis.set_title(label, fontsize=8, loc="left")
         for y, (version, color) in zip((0.95, 0.85), VERSIONS.items(), strict=True):
             axes[0].text(

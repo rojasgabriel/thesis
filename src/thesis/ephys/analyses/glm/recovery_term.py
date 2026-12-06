@@ -99,7 +99,7 @@ def main() -> None:
             ["40", "80", "120", "160", "200", "240", "320", "first"],
         )
         a.set_xlabel("gap from the flash before (ms)")
-        a.set_ylabel("in-port flash peak ÷ mean rate\n(mean ± 95% interval over units)")
+        a.set_ylabel("in-port flash peak (÷ mean)\n(mean ± 95% interval over units)")
         a.legend(frameon=False, fontsize=8, loc="upper left")
         a.set_ylim(-0.6, 5.5)
         b = ax[1]

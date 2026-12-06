@@ -568,7 +568,7 @@ def plot(data, report, match_values, refit_values):
             [f"{name}\n{b} −\n{a}" for name, (_, a, b) in SPLITS.items()],
             fontsize=6.5,
         )
-        axis.set_ylabel("difference of the increase after exit\n(÷ mean rate)")
+        axis.set_ylabel("difference of the increase after exit\n(÷ mean)")
         letters.append(axis)
         # d: all trials, random subsets and matched trials, 80+ ms gap.
         axis = fig.add_subplot(grid[1, 6:])
@@ -597,7 +597,7 @@ def plot(data, report, match_values, refit_values):
             label = name.replace(", ", "\n")
             ticks += [f"random\n{size} trials", f"matched\n{label}"]
         axis.set_xticks(range(len(columns)), ticks, fontsize=6.5)
-        axis.set_ylabel("flash peak increase after exit\n(÷ mean rate)")
+        axis.set_ylabel("flash peak increase after exit\n(÷ mean)")
         letters.append(axis)
         # e, f: kernel change in the fit of all trials against the matched fit.
         if refit_values:
