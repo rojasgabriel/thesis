@@ -27,6 +27,13 @@ AUC averages within test folds. Points show the mean and bars the middle 95% of
 paired draws. Draws overlap; their spread measures sensitivity to trial selection
 and splitting. The biological sampling unit is the mouse.
 
+The paper figure plots held-out P(high category) against physical flash rate.
+First average probabilities across test appearances of each trial, then weight
+each observed trial equally at its rate. Ribbons are ±1 SEM across those trials
+(descriptive, conditional on these fits). Lines connect sampled rates within each
+category. The summary panels retain the balanced-draw weighting of the original
+log loss and rate R². Save the figure with the per-mouse JSONs from this version.
+
 Run: uv run python -m thesis.ephys.analyses.within_category_decoding
 """
 
@@ -39,6 +46,7 @@ from typing import NamedTuple
 
 import matplotlib
 import numpy as np
+from scipy.special import expit
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
@@ -57,8 +65,15 @@ from thesis.ephys.analyses.rate_vs_category_axis import (
     WINDOW_START_S,
     WINDOW_STOP_S,
 )
-from thesis.ephys.trials import check_strength_axis
-from thesis.plotting import FIGURE_STYLE, label_panels, mouse_marker, save_figure
+from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ, check_strength_axis
+from thesis.plotting import (
+    CONCEPT_COLORS,
+    FIGURE_STYLE,
+    figure_path,
+    label_panels,
+    mouse_marker,
+    save_figure,
+)
 
 OUT = Path("results/within_category_decoding")
 CS = np.logspace(-4, 4, 9)
@@ -179,9 +194,35 @@ def _readout(x, rate, cat, ch, test_x, test_ch, seed):
     return predictions[base], predictions[best], axis, RESIDUAL_SCALES[best[0]]
 
 
+def _probability_by_rate(rate, probability_sum, test_count):
+    """Average repeated held-out probabilities per trial before averaging trials."""
+    observed = test_count > 0
+    trial_prob = probability_sum[observed] / test_count[observed, None]
+    rows = []
+    for hz in np.unique(rate[observed]):
+        mask = rate[observed] == hz
+        values = trial_prob[mask]
+        row = dict(
+            rate_hz=float(hz),
+            n_trials=len(values),
+            n_test_predictions=int(test_count[observed][mask].sum()),
+        )
+        for column, model in enumerate(("score", "expanded")):
+            row[model] = float(values[:, column].mean())
+            row[model + "_sem"] = (
+                float(values[:, column].std(ddof=1) / np.sqrt(len(values)))
+                if len(values) > 1
+                else None
+            )
+        rows.append(row)
+    return rows
+
+
 def evaluate(x, rate, cat, ch, *, n_draws=N_RESAMPLES, seed=SEED):
     rng = np.random.default_rng(seed)
     draws = []
+    probability_sum = np.zeros((len(rate), 2))
+    test_count = np.zeros(len(rate), dtype=int)
     if n_draws < 1:
         raise ValueError("Need at least one balanced draw")
     for rep in range(n_draws):
@@ -201,6 +242,8 @@ def evaluate(x, rate, cat, ch, *, n_draws=N_RESAMPLES, seed=SEED):
                 ch[te],
                 1000 * rep + 10 * i + seed,
             )
+            probability_sum[te] += expit(np.column_stack([base, full]))
+            test_count[te] += 1
             losses += [_logloss(v, cat[te]).sum() for v in (base, full)]
             fold_auc.append([roc_auc_score(cat[te], v) for v in (base, full)])
             selected.append(mult > 0)
@@ -234,7 +277,12 @@ def evaluate(x, rate, cat, ch, *, n_draws=N_RESAMPLES, seed=SEED):
                 residual_selected=np.mean(selected),
             )
         )
-    return {"n_balanced": len(take), "n_draws": n_draws, "draws": draws}
+    return {
+        "n_balanced": len(take),
+        "n_draws": n_draws,
+        "draws": draws,
+        "by_rate": _probability_by_rate(rate, probability_sum, test_count),
+    }
 
 
 def _session(session):
@@ -288,6 +336,150 @@ def plot(rows):
         return save_figure(fig, OUT / "within_category")
 
 
+def plot_paper(rows):
+    """Rate-resolved category predictions with classification and ridge diagnostics."""
+    blue = CONCEPT_COLORS["visual"]
+    gray = "0.35"
+    rates = [v["rate_hz"] for row in rows for v in row["by_rate"]]
+    with plt.rc_context({**FIGURE_STYLE, "font.size": 8, "axes.linewidth": 0.7}):
+        fig = plt.figure(figsize=(7.2, 7.0))
+        grid = fig.add_gridspec(
+            3,
+            2,
+            left=0.115,
+            right=0.975,
+            bottom=0.09,
+            top=0.905,
+            wspace=0.38,
+            hspace=0.60,
+            height_ratios=(1, 1, 0.79),
+        )
+        axes = [fig.add_subplot(slot) for slot in grid]
+        handles = []
+        for idx, row in enumerate(rows):
+            ax = axes[idx]
+            bins = row["by_rate"]
+            hz = np.array([v["rate_hz"] for v in bins])
+            ax.axvline(CATEGORY_BOUNDARY_HZ, color="0.66", ls=":", lw=0.85)
+            ax.axhline(0.5, color="0.87", lw=0.65)
+            for key, color, style, fill in (
+                ("score", gray, "--", "white"),
+                ("expanded", blue, "-", blue),
+            ):
+                mean = np.array([v[key] for v in bins])
+                sem = np.array([v[key + "_sem"] for v in bins], dtype=float)
+                for side in (hz < CATEGORY_BOUNDARY_HZ, hz > CATEGORY_BOUNDARY_HZ):
+                    ax.fill_between(
+                        hz[side],
+                        (mean - sem)[side],
+                        (mean + sem)[side],
+                        color=color,
+                        alpha=0.14,
+                        lw=0,
+                    )
+                    (line,) = ax.plot(
+                        hz[side],
+                        mean[side],
+                        style,
+                        color=color,
+                        lw=1.4,
+                        marker="o",
+                        ms=3.7,
+                        mec=color,
+                        mfc=fill,
+                        mew=0.85,
+                    )
+                if idx == 0:
+                    handles.append(line)
+            if idx == 0:
+                ax.annotate(
+                    "boundary",
+                    (CATEGORY_BOUNDARY_HZ, 0.97),
+                    xytext=(3, 0),
+                    textcoords="offset points",
+                    color="0.4",
+                    fontsize=7,
+                    va="top",
+                )
+            ax.set_title(row["subject"], loc="left", fontsize=9, weight="bold", pad=6)
+            ax.set_title(
+                f"{sum(v['n_trials'] for v in bins)} trials",
+                loc="right",
+                fontsize=7.5,
+                color="0.4",
+                pad=6,
+            )
+            ax.set(
+                ylim=(-0.025, 1.025),
+                yticks=[0, 0.25, 0.5, 0.75, 1],
+                xlim=(min(rates) - 0.65, max(rates) + 0.65),
+                xticks=[4, 8, CATEGORY_BOUNDARY_HZ, 16, 20],
+            )
+            if idx % 2 == 0:
+                ax.set_ylabel("Predicted P(high category)")
+            if idx >= 2:
+                ax.set_xlabel("Flash rate (Hz)")
+        loss_ax, rate_ax = axes[-2:]
+        loss_ax.set_title(
+            "Category prediction", loc="left", fontsize=9, weight="bold", pad=6
+        )
+        rate_ax.set_title(
+            "Within-category rate prediction",
+            loc="left",
+            fontsize=9,
+            weight="bold",
+            pad=6,
+        )
+        loss_ax.axvline(np.log(2), color="0.65", lw=0.85, ls=":")
+        loss_ax.annotate(
+            "chance",
+            (np.log(2), -0.55),
+            xytext=(-3, 0),
+            textcoords="offset points",
+            ha="right",
+            fontsize=7,
+            color="0.4",
+        )
+        rate_ax.axvline(0, color="0.65", lw=0.85, ls=":")
+        for idx, row in enumerate(rows):
+            draws = row["draws"]
+            marker = mouse_marker(row["subject"], idx)
+            score_loss, expanded_loss = (
+                np.mean([d[key] for d in draws])
+                for key in ("loss_score", "loss_expanded")
+            )
+            loss_ax.plot([expanded_loss, score_loss], [idx, idx], color="0.76", lw=1.3)
+            loss_ax.plot(score_loss, idx, marker, color=gray, mfc="white", ms=5)
+            loss_ax.plot(expanded_loss, idx, marker, color=blue, ms=5)
+            r2 = [d["r2_within"] for d in draws]
+            lo, hi = np.percentile(r2, [2.5, 97.5])
+            rate_ax.hlines(idx, lo, hi, color="0.66", lw=1.25)
+            rate_ax.plot(np.mean(r2), idx, marker, color=gray, mfc="white", ms=5)
+        for ax in (loss_ax, rate_ax):
+            ax.set_yticks(range(len(rows)), [r["subject"] for r in rows])
+            ax.set_ylim(len(rows) - 0.45, -0.85)
+            ax.tick_params(axis="y", length=0)
+            ax.spines["left"].set_visible(False)
+        loss_ax.margins(x=0.12)
+        loss_ax.set_xlabel("Held-out log loss (nats/trial)")
+        rate_ax.set_xlabel("Held-out R²")
+        fig.legend(
+            handles,
+            ["Graded rate axis alone", "Graded axis + remaining V1 activity"],
+            loc="upper center",
+            bbox_to_anchor=(0.53, 0.995),
+            ncol=2,
+            frameon=False,
+            labelcolor=[gray, blue],
+            columnspacing=3,
+            handlelength=2.6,
+        )
+        label_panels(axes, x=-0.21, y=1.035)
+        output = OUT / "category_by_rate"
+        fig.savefig(figure_path(output).with_suffix(".pdf"), bbox_inches="tight")
+        return save_figure(fig, output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--session", choices=SESSIONS, help="Run only this session")
@@ -307,7 +499,8 @@ def main():
             flush=True,
         )
     if not args.session:
-        print(plot([json.loads((OUT / f"{s}.json").read_text()) for s in SESSIONS]))
+        rows = [json.loads((OUT / f"{s}.json").read_text()) for s in SESSIONS]
+        print(plot(rows), plot_paper(rows))
 
 
 if __name__ == "__main__":

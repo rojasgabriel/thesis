@@ -68,3 +68,16 @@ def test_trial_rate_is_excluded_from_its_crossfit_features():
     after = decoding._crossfit_features(x, rate, cat, choice, seed=8)
     np.testing.assert_allclose(after[0], before[0], atol=1e-12)
     assert not np.allclose(after[1:], before[1:])
+
+
+def test_rate_curves_average_trials_before_rates():
+    rate = np.array([4, 4, 4, 20])
+    count = np.array([1, 4, 0, 2])
+    probability_sum = np.array([[0.1, 0.2], [2.0, 2.4], [0.0, 0.0], [1.4, 1.6]])
+    low, high = decoding._probability_by_rate(rate, probability_sum, count)
+    assert (low["n_trials"], low["n_test_predictions"]) == (2, 5)
+    np.testing.assert_allclose(
+        [low["score"], low["expanded"], low["score_sem"]], [0.3, 0.4, 0.2]
+    )
+    assert high["score_sem"] is None
+    np.testing.assert_allclose([high["score"], high["expanded"]], [0.7, 0.8])
