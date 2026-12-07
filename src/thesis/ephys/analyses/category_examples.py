@@ -69,7 +69,7 @@ def main() -> None:
         heat = fig.add_subplot(grid[:, EXAMPLES])
         image = cr.draw_population(heat, pooled, spec)
         letters.append(heat)
-        fig.colorbar(image, ax=heat, label="fast − slow (/ mean rate)")
+        fig.colorbar(image, ax=heat, label="fast − slow (÷ mean)")
         label_panels(letters)
         print(save_figure(fig, cr.OUT / "category_examples"))
 

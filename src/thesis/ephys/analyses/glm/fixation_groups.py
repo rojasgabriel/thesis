@@ -64,8 +64,8 @@ from thesis.plotting import (
 OUT = Path("results/glm")
 BEFORE_S, AFTER_S = (-0.2, 0.0), (0.1, 0.4)
 MEASURES = {
-    "flash": "flash peak increase after exit\n(÷ mean rate)",
-    "exit": "rate change at the exit\n(÷ mean rate)",
+    "flash": "flash peak increase after exit\n(÷ mean)",
+    "exit": "rate change at the exit\n(÷ mean)",
     "video": "unique gain, motion energy\n(bits/spike)",
     "turn_direction": "unique gain, turn direction\n(bits/spike)",
 }

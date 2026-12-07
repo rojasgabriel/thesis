@@ -323,7 +323,7 @@ def main() -> None:
         )
         heat = figure.add_subplot(grid[:, 2])
         image = draw_population(heat, pooled, spec)
-        figure.colorbar(image, ax=heat, label=f"{second} − {first} (/ mean rate)")
+        figure.colorbar(image, ax=heat, label=f"{second} − {first} (÷ mean)")
         label_panels([*rasters, heat])
         path = save_figure(figure, OUT / name)
     report = {

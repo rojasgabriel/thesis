@@ -76,7 +76,10 @@ from thesis.ephys.units import fetch_unit_table
 # Units that are not fit, for each session (subject, session): unit and reason.
 EXCLUDED_UNITS = {
     ("GRB006", "20240821_121447"): {
-        212: "unstable out-of-fold spike-history extrapolation"
+        212: "unstable out-of-fold spike-history extrapolation",
+        # Excluded 2026-12-05: a spike in the mean model curve of the lean
+        # models, 0.32 s before the center entry.
+        191: "spike-history runaway in the predicted rate",
     },
     ("GRB064", "20260916_132939"): {
         414: "no spikes in the validation trials",

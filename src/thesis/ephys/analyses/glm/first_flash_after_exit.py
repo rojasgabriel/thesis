@@ -86,7 +86,7 @@ NO_FLASH_S = 0.25
 RANKS = ("in port", "1st after exit", "2nd after exit", "3rd+ after exit")
 CONTROLS = ("flash", "no flash")
 MISS_COLOR = "0.25"
-# Display limit of the miss axes (/ mean rate); see `column`.
+# Display limit of the miss axes (÷ mean); see `column`.
 LIMIT = 2.5
 CENTERS_S = (LAGS_MS.reshape(-1, 10).mean(-1) + 0.5) / 1000
 
@@ -308,7 +308,7 @@ def main() -> None:
             )
         rank_axis.set_xticks(range(len(RANKS)), ["in port", "1st", "2nd", "3rd+"])
         rank_axis.set_xlabel("long-gap flash (rank after exit)")
-        rank_axis.set_ylabel("observed minus model + noise\npeak (/ mean rate)")
+        rank_axis.set_ylabel("observed minus model + noise\npeak (÷ mean)")
         times = 1000 * CENTERS_S
         for axis, index, title in (
             (flash_axis, 0, "first flash after exit"),
@@ -340,14 +340,14 @@ def main() -> None:
                 "time from flash (ms)" if index == 0 else "time from pseudo flash (ms)"
             )
             axis.set_title(title, fontsize=7, loc="left")
-        flash_axis.set_ylabel("rate (/ mean rate)")
+        flash_axis.set_ylabel("firing rate (÷ mean)")
         quiet_axis.sharey(flash_axis)
         for position, index in enumerate((flash, quiet)):
             hidden += column(
                 control_axis, position, [m[:, index] for m in miss], subjects
             )
         control_axis.set_xticks([0, 1], ["flash", "no flash"])
-        control_axis.set_ylabel("observed minus model + noise\npeak (/ mean rate)")
+        control_axis.set_ylabel("observed minus model + noise\npeak (÷ mean)")
         for axis in (rank_axis, control_axis):
             axis.axhline(0, color=REFERENCE_COLOR, lw=0.8)
             axis.set_ylim(-LIMIT * 1.05, LIMIT * 1.05)
