@@ -75,6 +75,12 @@ measure, and each comparison is paired by unit.
 - Statistics: pooled median with the hierarchical-bootstrap 95% interval
   (mice, then units; `plotting.hierarchical_interval`). D² and bits per
   spike are in the JSON as a report only.
+- The saved unit values (`lean_checks_units.pkl`) hold the flash traces of
+  every unit, with its "excited" and "suppressed" class and its mean rate
+  (spikes/s; the divisor of all its values), and also the later
+  flashes in the port and after the exit with a gap of `LONG_GAP_SLOTS` × 40 ms
+  or more in one group (`in_port_vs_exit.py`). The figure and the JSON use
+  the flash-excited units only.
 
 Writes results/glm_lean/<model>/lean_checks.json and
 figures/glm_lean/<model>/lean_checks.svg:
@@ -106,7 +112,11 @@ from thesis.ephys.analyses.glm.flash_recovery import (
     MIN_FLASHES,
     flash_windows,
 )
-from thesis.ephys.analyses.glm.peaks import load_excited_units, window_peak
+from thesis.ephys.analyses.glm.peaks import (
+    load_excited_units,
+    load_suppressed_units,
+    window_peak,
+)
 from thesis.ephys.analyses.glm.residual_timing import SPAN, realign
 from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ
 from thesis.plotting import (
@@ -134,6 +144,11 @@ RESIDUAL_WINDOWS = {  # (alignment, start s, stop s)
 CATEGORIES = ("first flash", "later flash in port", "flash after exit")
 GAP_KEYS = (1, 2, 3, 4, 5, 6, 7, np.inf)  # 40-ms slots; 7 = 280 ms or more
 SHORT, LONG = 2, 7  # 80 ms against 280 ms or more
+LONG_GAP_SLOTS = 5  # 200 ms or more: the later flashes in one long-gap group
+LONG_GAP = {
+    "in port": "later flash in port, long gap",
+    "after": "flash after exit, long gap",
+}
 CENTERS_MS = 1000 * CENTERS_S
 SOURCES = (("observed", OBSERVED_COLOR), ("model", MODEL_COLOR))
 # The y axis of the all-units panels of a (and of the high/low-rate panel,
@@ -219,7 +234,15 @@ def session(model: str, name: str) -> dict:
             for k in GAP_KEYS[:-1]
         },
     }
+    empty = np.empty((0, 160), int)
+    windows[LONG_GAP["in port"]] = np.concatenate(
+        [empty, *(v for k, v in port.items() if LONG_GAP_SLOTS <= k < np.inf)]
+    )
+    windows[LONG_GAP["after"]] = np.concatenate(
+        [empty, *(np.asarray(v) for k, v in after.items() if k >= LONG_GAP_SLOTS)]
+    )
     excited = set(load_excited_units()[name])
+    suppressed = set(load_suppressed_units().get(name, []))
     final = {
         int(r["unit_id"]): r
         for r in load_unit_records(root / "all_fit_me/checkpoints", "unit_*_final.json")
@@ -228,7 +251,12 @@ def session(model: str, name: str) -> dict:
     for unit in unit_predictions(Path("."), name, root):
         y, mu, scored = unit["y"], unit["mu"], unit["scored"]
         scale = y[scored].mean()
-        values = {"id": unit["unit_id"], "excited": unit["unit_id"] in excited}
+        values = {
+            "id": unit["unit_id"],
+            "excited": unit["unit_id"] in excited,
+            "suppressed": unit["unit_id"] in suppressed,
+            "mean_rate_hz": scale / dmat.BINWIDTH_S,  # the scale of every value
+        }
         record = final.get(unit["unit_id"], {})
         values["d2"] = record.get("cross_validated_deviance_explained", np.nan)
         values["bits"] = record.get("cross_validated_bits_per_spike", np.nan)
@@ -284,14 +312,13 @@ def session(model: str, name: str) -> dict:
                 values["entry window", window] = np.asarray(
                     [(v * weight).sum() for v in (y, mu)]
                 ) / (weight.sum() * scale)
-        if values["excited"]:
-            flat_y, flat_mu = y.ravel() / scale, mu.ravel() / scale
-            flat_scored = scored.ravel()
-            for key, rows in windows.items():
-                rows = rows[flat_scored[rows].all(1)]
-                values["trace", key], values["peak", key] = flash_peaks(
-                    flat_y, flat_mu, rows
-                )
+        flat_y, flat_mu = y.ravel() / scale, mu.ravel() / scale
+        flat_scored = scored.ravel()
+        for key, rows in windows.items():
+            rows = rows[flat_scored[rows].all(1)]
+            values["trace", key], values["peak", key] = flash_peaks(
+                flat_y, flat_mu, rows
+            )
         units.append(values)
     return {
         "subject": name.split("_")[0],
