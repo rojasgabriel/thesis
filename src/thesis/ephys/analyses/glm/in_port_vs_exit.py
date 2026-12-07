@@ -18,9 +18,13 @@ measured in the window of the observed response.
 
 - Units, trials, alignment and exclusions: those of `lean_checks.py` (the
   fitted units of the four sessions of `SESSIONS`; its flash windows: an
-  in-port flash only if its window ends before the exit). Every unit enters;
-  the color is its StimulusResponse class (flash-excited, flash-suppressed or
-  neither; `peaks.load_excited_units`, `peaks.load_suppressed_units`). The
+  in-port flash only if its window ends before the exit). A unit enters if
+  its mean rate is `MIN_RATE_HZ` or more (Anne, 2026-12-07: the measure is
+  divided by the mean rate, so a small mean makes it unstable); the JSON
+  gives the units left out per mouse. All units have one color: the
+  StimulusResponse classes (`peaks.load_excited_units`,
+  `peaks.load_suppressed_units`) are not clean groups in this plot. The class
+  still sets the measure (below) and the JSON still gives each class. The
   units of all mice are pooled; the units of each mouse are in the JSON.
 - Measure: rate ÷ the mean rate of the unit (`lean_checks`), 10-ms bins. The
   response is the window peak of `lean_checks` (`peaks.window_peak`: the mean
@@ -33,15 +37,16 @@ measured in the window of the observed response.
   smallest bin, so its response is negative when the rate falls. The model
   trace is measured in the window of the observed trace of the same
   condition, minus the in-port baseline of the model.
-- Summary: the mean ± SEM over units of each class on both axes; the JSON
-  gives, for the observed and the model values, the hierarchical median
-  (mice, then units) of the paired difference (after exit minus in port) with
-  its bootstrap 95% interval and p.
+- Summary: the points only (no mean marker); the JSON gives, for all units
+  and for each class, for the observed and the model values, the hierarchical
+  median (mice, then units) of the paired difference (after exit minus in
+  port) with its bootstrap 95% interval and p.
 - A unit needs `MIN_FLASHES` flashes in the gap group in both periods; if not,
   it is not in that panel. The units and mice are given once, under the class
   labels, if all panels have the same; if not, each panel gives its own.
   The display limits are those of the JSON ("display_limits"); points outside
-  them are drawn at the edge with an open marker and stay in the statistics.
+  them are drawn at the edge with an open marker and stay in the statistics
+  (the JSON gives their number).
 
 Writes results/glm_lean/<model>/in_port_vs_exit.json and
 figures/glm_lean/<model>/in_port_vs_exit.svg; run `lean_checks` first:
@@ -77,7 +82,7 @@ from thesis.ephys.analyses.glm.lean_checks import (
 from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.plotting import (
     FIGURE_STYLE,
-    FIXATION_COLORS,
+    OBSERVED_COLOR,
     POINT_ALPHA,
     REFERENCE_COLOR,
     hierarchical_interval,
@@ -85,16 +90,13 @@ from thesis.plotting import (
     save_figure,
 )
 
-CLASSES = {  # name: color (the colors of the fixation classes, same meaning)
-    "flash-excited": FIXATION_COLORS["fixation-excited"],
-    "flash-suppressed": FIXATION_COLORS["fixation-suppressed"],
-    "neither": FIXATION_COLORS["no fixation effect"],
-}
-CLASS_LABELS = {"neither": "no flash response"}  # in the figure; else the name
+CLASSES = ("flash-excited", "flash-suppressed", "neither")
 PANELS = {  # gap from the flash before: (in port, after exit) of `lean_checks`
     **{f"{40 * k} ms": (k, ("after", k)) for k in range(1, LONG_GAP_SLOTS)},
     f"≥{40 * LONG_GAP_SLOTS} ms": (LONG_GAP["in port"], LONG_GAP["after"]),
 }
+MIN_RATE_HZ = 2.0  # a unit enters if its mean rate is this or more
+POINT_COLOR = OBSERVED_COLOR
 LIMITS = (-1.5, 3.5)  # display only (rate ÷ mean); see the JSON for points outside
 HZ_PERCENTILES = (1, 99)  # with --hz: the display limits hold these (all panels)
 
@@ -152,7 +154,7 @@ def main() -> None:
                                 for k in keys
                             ]
                             for u in d["units"]
-                            if unit_class(u) == c
+                            if unit_class(u) == c and u["mean_rate_hz"] >= MIN_RATE_HZ
                         ]
                     ).reshape(-1, 2)
                     for d in data
@@ -190,8 +192,16 @@ def main() -> None:
             ),
         }
 
+    for v in values.values():  # all classes together, per mouse
+        v["all units"] = [np.concatenate(g) for g in zip(*v.values(), strict=True)]
+    left_out = {
+        d["subject"]: int(sum(u["mean_rate_hz"] < MIN_RATE_HZ for u in d["units"]))
+        for d in data
+    }
     stats = {
         "model": model,
+        "min_mean_rate_hz": MIN_RATE_HZ,
+        "units_below_min_rate": left_out,
         "measure": ("spikes/s" if hz else "rate ÷ unit mean rate")
         + "; window peak (window dip of the "
         "flash-suppressed units) of each condition minus the -40 to 0 ms "
@@ -225,32 +235,22 @@ def main() -> None:
             axis.plot(limits, limits, color=REFERENCE_COLOR, ls="--", lw=0.8)
             axis.axhline(0, color=REFERENCE_COLOR, lw=0.6)
             axis.axvline(0, color=REFERENCE_COLOR, lw=0.6)
-            units, with_units = 0, set()
-            # The flash-excited units last: on top of the larger classes.
-            for z, c in enumerate(reversed(CLASSES)):
-                color = CLASSES[c]
-                groups = [g[np.isfinite(g).all(1)] for g in values[source, panel][c]]
-                with_units |= {m for m, g in zip(mice, groups, strict=True) if len(g)}
-                stack = np.concatenate(groups)
-                units += len(stack)
-                if not len(stack):
-                    continue
-                inside = ((stack >= limits[0]) & (stack <= limits[1])).all(1)
-                clipped = np.clip(stack, *limits)
-                axis.scatter(
-                    *clipped[inside].T, s=7, color=color, alpha=POINT_ALPHA, lw=0,
-                    zorder=2 + z,
-                )  # fmt: skip
-                axis.scatter(
-                    *clipped[~inside].T, s=10, facecolor="none", edgecolor=color,
-                    lw=0.6, clip_on=False, zorder=2 + z,
-                )  # fmt: skip
-                mean = stack.mean(0)
-                sem = stack.std(0, ddof=1) / np.sqrt(len(stack))
-                axis.errorbar(
-                    *mean, xerr=sem[0], yerr=sem[1], fmt="o", ms=7, color=color,
-                    mec="white", mew=1.2, capsize=0, lw=1.4, zorder=6 + z,
-                )  # fmt: skip
+            groups = [
+                g[np.isfinite(g).all(1)] for g in values[source, panel]["all units"]
+            ]
+            with_units = {m for m, g in zip(mice, groups, strict=True) if len(g)}
+            stack = np.concatenate(groups)
+            units = len(stack)
+            inside = ((stack >= limits[0]) & (stack <= limits[1])).all(1)
+            clipped = np.clip(stack, *limits)
+            axis.scatter(
+                *clipped[inside].T, s=7, color=POINT_COLOR, alpha=POINT_ALPHA, lw=0,
+                zorder=2,
+            )  # fmt: skip
+            axis.scatter(
+                *clipped[~inside].T, s=10, facecolor="none", edgecolor=POINT_COLOR,
+                lw=0.6, clip_on=False, zorder=2,
+            )  # fmt: skip
             counts[row, col] = f"{units} units, {len(with_units)} " + (
                 "mouse" if len(with_units) == 1 else "mice"
             )
@@ -262,9 +262,9 @@ def main() -> None:
             if row == 0:
                 axis.set_title(f"IFI {panel}", fontsize=10)
         same = len(set(counts.values())) == 1
-        if same:  # once, under the class labels
+        if same:  # once, next to the last panel
             axes[0, -1].text(
-                1.08, 0.2, counts[0, 0].replace(", ", ",\n"), color="0.3",
+                1.08, 0.5, counts[0, 0].replace(", ", ",\n"), color="0.3",
                 transform=axes[0, -1].transAxes, ha="left", va="center", fontsize=9,
             )  # fmt: skip
         else:
@@ -278,11 +278,6 @@ def main() -> None:
             axes[:, 0], ("observed", f"{model.lower()} prediction"), strict=True
         ):
             axis.set_ylabel(f"{source}\nflash response after exit\n({unit_label})")
-        for i, c in enumerate(CLASSES):  # one legend: next to the last panel
-            axes[0, -1].text(
-                1.08, 0.8 - 0.12 * i, CLASS_LABELS.get(c, c), color=CLASSES[c],
-                transform=axes[0, -1].transAxes, ha="left", va="center",
-            )  # fmt: skip
         label_panels(axes.ravel(), x=-0.1)
         print(save_figure(figure, OUT / model / name))
 
