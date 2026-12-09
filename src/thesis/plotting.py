@@ -327,26 +327,45 @@ def unit_curves(axis, x, groups, color) -> np.ndarray:
     return mean
 
 
+def strip_points(axis, x, values, color, limits=None) -> int:
+    """Scatter unit values at positions `x`; values past `limits` are open at the edge.
+
+    Returns how many values are past the display limit (they stay in the statistics).
+    """
+    values = np.asarray(values, dtype=float)
+    outside = np.zeros(len(values), bool)
+    if limits is not None:
+        outside = (values < limits[0]) | (values > limits[1])
+    axis.scatter(
+        x[~outside], values[~outside], s=8, color=color, alpha=0.4, lw=0, zorder=2
+    )
+    if outside.any():
+        axis.scatter(
+            x[outside],
+            np.clip(values[outside], *limits),
+            s=10,
+            facecolor="white",
+            edgecolor=color,
+            lw=0.7,
+            zorder=3,
+            clip_on=False,
+        )
+    return int(outside.sum())
+
+
 def unit_strip(axis, position, groups, color="0.5", limits=None, seed: int = 0) -> dict:
     """Draw the units of all mice in one column and the pooled median.
 
     The median has the hierarchical-bootstrap 95% interval (mice, then units).
-    `limits` is a display limit: values past it are drawn at the edge and stay
-    in the statistics. Returns the statistics of `hierarchical_interval`.
+    `limits` is a display limit: values past it are drawn open at the edge and
+    stay in the statistics. Returns the statistics of `hierarchical_interval`
+    and the count past the limit ("outside").
     """
     rng = np.random.default_rng(seed)
     values = np.concatenate([np.asarray(g, dtype=float) for g in groups])
-    shown = values if limits is None else np.clip(values, *limits)
-    axis.scatter(
-        position + rng.uniform(-0.15, 0.15, len(values)),
-        shown,
-        s=8,
-        color=color,
-        alpha=0.4,
-        lw=0,
-        zorder=2,
-    )
-    stats = hierarchical_interval(groups, seed)
+    x = position + rng.uniform(-0.15, 0.15, len(values))
+    outside = strip_points(axis, x, values, color, limits)
+    stats = hierarchical_interval(groups, seed) | {"outside": outside}
     low, high = stats["interval_95"]
     axis.errorbar(
         position,
@@ -460,22 +479,14 @@ def mouse_strip(
     the values of one mouse and its median as an open marker in the shape of
     the mouse; the last column is the pooled median with the
     hierarchical-bootstrap 95% interval. `limits` is a display limit: values
-    past it are drawn at the edge and stay in the statistics. Returns the
+    past it are drawn open at the edge and stay in the statistics. Returns the
     statistics of `hierarchical_interval`.
     """
     rng = np.random.default_rng(seed)
     groups = [np.asarray(values, dtype=float) for values in groups]
     for index, (values, subject) in enumerate(zip(groups, subjects, strict=True)):
-        shown = values if limits is None else np.clip(values, *limits)
-        axis.scatter(
-            index + rng.uniform(-0.15, 0.15, len(values)),
-            shown,
-            s=8,
-            color=color,
-            alpha=0.4,
-            lw=0,
-            zorder=2,
-        )
+        x = index + rng.uniform(-0.15, 0.15, len(values))
+        strip_points(axis, x, values, color, limits)
         median_marker(
             axis, index, np.median(values), mouse_marker(subject, index), "black", 7
         )
