@@ -24,6 +24,22 @@ Mouse (one session each) is the biological replicate. Error bars resample test
 trials within rate, keeping all units and both predictions together and fitted
 models fixed. They describe test-trial variability conditional on these fits.
 
+For each training-selected step, test for a reduction in held-out squared
+error at 10 and 14 Hz (equal rate weights). The one-sided paired randomization
+swaps model losses on each test trial, assuming exchangeable losses under
+the null and independent trials. Flips are shared across simultaneous units.
+As a sensitivity check, test the same rate-averaged mean with a stratified
+Welch standard error. Adjust each family of p-values across training-selected
+units of all four mice by Benjamini-Hochberg. Inference is conditional on fits.
+
+The tuning-curve figure shows one unit per mouse, selected by the largest
+fractional improvement from adding a step in inner validation. The typical-unit
+figure instead ranks all units within each mouse by training mean spikes/s,
+weighting physical rates equally. It displays the units at the 25th, 50th and
+75th percentiles, breaking firing-rate ties by probe and unit ID. Curves use the
+rate-weighted training mean of every nuisance regressor. Observed means and
+trial SEMs use the smooth fit to adjust each trial to that same reference.
+
 Run with uv run python -m thesis.ephys.analyses.rate_tuning_step.
 The --video-root directory contains SESSION/video_me_features.npz from the GLM.
 """
@@ -37,6 +53,7 @@ from pathlib import Path
 import matplotlib
 import numpy as np
 from scipy.interpolate import CubicSpline
+from scipy.stats import false_discovery_control, t
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -147,12 +164,10 @@ def _path_predictions(train, test, rate, nuisance, basis, roughness, counts):
     return np.stack(predictions), control_pred
 
 
-def holdout(rate, nuisance, counts, test_rates, basis, roughness):
-    """Select both models without any trial from the outer held-out rates."""
-    test = np.isin(rate, test_rates)
+def _validation_loss(rate, nuisance, counts, test, basis, roughness):
     train = ~test
     if not test.any() or np.unique(rate[train]).size < 4:
-        raise ValueError(f"Insufficient rates for holdout {test_rates}")
+        raise ValueError("Insufficient rates for outer holdout")
     loss = np.zeros((len(STEP_PENALTIES) * len(CURVATURE), counts.shape[1]))
     for inner_rate in np.unique(rate[train]):
         val = rate == inner_rate
@@ -160,6 +175,15 @@ def holdout(rate, nuisance, counts, test_rates, basis, roughness):
             train & ~val, val, rate, nuisance, basis, roughness, counts
         )
         loss += ((pred - counts[val]) ** 2).mean(axis=1)
+    return loss
+
+
+def holdout(rate, nuisance, counts, test_rates, basis, roughness, *, loss=None):
+    """Select both models without any trial from the outer held-out rates."""
+    test = np.isin(rate, test_rates)
+    train = ~test
+    if loss is None:
+        loss = _validation_loss(rate, nuisance, counts, test, basis, roughness)
     smooth = loss[: len(CURVATURE)].argmin(axis=0)
     augmented = loss.argmin(axis=0)
     pred, control = _path_predictions(
@@ -175,6 +199,128 @@ def holdout(rate, nuisance, counts, test_rates, basis, roughness):
         axis=-1,
     )
     return squared, augmented >= len(CURVATURE)
+
+
+def tuning_example(rate, nuisance, counts, units, loss, *, unit=None):
+    """Evaluate the selected unit at fixed covariates (default: largest step gain)."""
+    smooth_loss = loss[: len(CURVATURE)].min(axis=0)
+    fraction = np.divide(
+        smooth_loss - loss.min(axis=0),
+        smooth_loss,
+        out=np.zeros_like(smooth_loss),
+        where=smooth_loss > 0,
+    )
+    if unit is None:
+        unit = int(fraction.argmax())
+    smooth = int(loss[: len(CURVATURE), unit].argmin())
+    augmented = int(loss[:, unit].argmin())
+    train = np.flatnonzero(~np.isin(rate, NEAR))
+    reference = np.mean(
+        [nuisance[rate == hz].mean(axis=0) for hz in np.unique(rate[train])], axis=0
+    )
+    # Sample both one-sided limits. There are no boundary trials.
+    grid = np.sort(
+        np.r_[
+            np.linspace(rate.min(), rate.max(), 161),
+            CATEGORY_BOUNDARY_HZ,
+            np.nextafter(CATEGORY_BOUNDARY_HZ, np.inf),
+        ]
+    )
+    grid = np.unique(grid)
+    combined_rate = np.r_[rate, grid, rate]
+    fixed = np.broadcast_to(reference, (len(grid) + len(rate), len(reference)))
+    design_nuisance = np.vstack([nuisance, fixed])
+    basis, roughness = spline_terms(combined_rate, 2)
+    pred, _ = _path_predictions(
+        train,
+        slice(None),
+        combined_rate,
+        design_nuisance,
+        basis,
+        roughness,
+        counts[:, [unit]],
+    )
+    grid_start, grid_end = len(rate), len(rate) + len(grid)
+    fitted = pred[smooth, :, 0]
+    adjusted = counts[:, unit] - (fitted[:grid_start] - fitted[grid_end:])
+    smooth_curve = fitted[grid_start:grid_end]
+    step_curve = pred[augmented, grid_start:grid_end, 0]
+    jump = np.diff(step_curve)[np.searchsorted(grid, CATEGORY_BOUNDARY_HZ)]
+    points = []
+    for hz in np.unique(rate):
+        values = adjusted[rate == hz]
+        points.append(
+            dict(
+                rate_hz=float(hz),
+                n=len(values),
+                mean=float(values.mean()),
+                sem=float(values.std(ddof=1) / np.sqrt(len(values)))
+                if len(values) > 1
+                else None,
+            )
+        )
+    return dict(
+        unit={k: int(units.iloc[unit][k]) for k in ("probe_num", "unit_id")},
+        inner_gain_pct=float(100 * fraction[unit]),
+        step_size=float(jump),
+        rate_hz=grid.tolist(),
+        smooth=smooth_curve.tolist(),
+        smooth_plus_step=step_curve.tolist(),
+        observed=points,
+    )
+
+
+def step_improvement_tests(errors, rate, *, seed=0, draws=262143):
+    """One-sided tests of a positive, equal-rate mean paired loss difference."""
+    delta = errors[:, :, 1] - errors[:, :, 2]
+    rates, group, n = np.unique(rate, return_inverse=True, return_counts=True)
+    if np.any(n < 2):
+        raise ValueError("Each held-out rate requires at least two trials.")
+    weighted = delta / (len(rates) * n[group, None])
+    observed = weighted.sum(axis=0)
+    exact = 2 ** len(rate) <= draws + 1
+    total = 2 ** len(rate) if exact else draws
+    rng = np.random.default_rng(seed)
+    exceed = np.zeros(delta.shape[1], dtype=np.int64)
+    # Include ties even when BLAS and the direct sum round differently.
+    tolerance = 32 * np.finfo(float).eps * np.abs(weighted).sum(axis=0)
+    for first in range(0, total, 1024):
+        size = min(1024, total - first)
+        if exact:
+            ids = np.arange(first, first + size)
+            bits = (ids[:, None] >> np.arange(len(rate))) & 1
+        else:
+            bits = rng.integers(2, size=(size, len(rate)))
+        randomized = (2.0 * bits - 1) @ weighted
+        exceed += (randomized >= observed - tolerance).sum(axis=0)
+    plus_one = int(not exact)
+    p_flip = (exceed + plus_one) / (total + plus_one)
+
+    components = np.stack(
+        [delta[group == i].var(axis=0, ddof=1) / count for i, count in enumerate(n)]
+    )
+    variance = components.sum(axis=0)
+    # Degenerate units have no estimated trial variance for a Welch test.
+    p_welch = np.ones_like(observed)
+    valid = variance > 0
+    df = variance[valid] ** 2 / ((components[:, valid] ** 2) / (n[:, None] - 1)).sum(
+        axis=0
+    )
+    p_welch[valid] = t.sf(len(rates) * observed[valid] / np.sqrt(variance[valid]), df)
+    return p_flip, p_welch
+
+
+def correct_step_tests(rows):
+    selected = [
+        u for row in rows for u in row["joint_2hz_knots"]["units"] if u["step_selected"]
+    ]
+    if selected:
+        for method in ("flip", "welch"):
+            adjusted = false_discovery_control(
+                [u[f"p_{method}"] for u in selected], method="bh"
+            )
+            for unit, q in zip(selected, adjusted, strict=True):
+                unit[f"q_{method}"] = float(q)
 
 
 def _gain(errors):
@@ -215,7 +361,7 @@ def summarize(errors, rate, choice, *, seed=0):
     )
 
 
-def session_result(session, video_root):
+def session_inputs(session, video_root):
     subject, stamp = session.split("_", 1)
     units, trials, firing = load_decoding_data(
         subject,
@@ -239,17 +385,53 @@ def session_result(session, video_root):
     rate = trials.visual_stim_rate_hz.to_numpy(float)[keep]
     if not np.allclose(firing[keep], np.rint(firing[keep]), atol=1e-6, rtol=0):
         raise ValueError(f"Expected integer spike counts over 1 s in {session}")
-    counts = 2 * np.sqrt(np.rint(firing[keep]) + 3 / 8)
     if not set(NEAR).issubset(rate):
         raise ValueError(f"Missing boundary-adjacent rates in {session}")
+    metadata = dict(
+        session=session,
+        subject=subject,
+        n_units=len(units),
+        n_trials=int(keep.sum()),
+        n_eligible=len(keep),
+        excluded_trial_nums=trials.trial_num[~keep].astype(int).tolist(),
+        n_missing_motion=int((~np.isfinite(motion).all(axis=1)).sum()),
+        n_missing_exit=int((~np.isfinite(post_exit)).sum()),
+    )
+    return units, rate, nuisance, np.rint(firing[keep]), metadata
+
+
+def session_result(session, video_root):
+    units, rate, nuisance, spikes, metadata = session_inputs(session, video_root)
+    counts = 2 * np.sqrt(spikes + 3 / 8)
+    choice = nuisance[:, 0]
     near = np.isin(rate, NEAR)
     analyses = {}
     for spacing in (2, 4):
         basis, roughness = spline_terms(rate, spacing)
-        errors, selected = holdout(rate, nuisance, counts, NEAR, basis, roughness)
+        loss = _validation_loss(rate, nuisance, counts, near, basis, roughness)
+        errors, selected = holdout(
+            rate, nuisance, counts, NEAR, basis, roughness, loss=loss
+        )
         summary = summarize(errors, rate[near], choice[near])
         summary["n_step_selected"] = int(selected.sum())
         if spacing == 2:
+            analyses["tuning_example"] = tuning_example(
+                rate, nuisance, counts, units, loss
+            )
+            mean_firing = np.mean(
+                [spikes[rate == hz].mean(0) for hz in np.unique(rate[~near])],
+                axis=0,
+            )
+            order = np.lexsort((units.unit_id, units.probe_num, mean_firing))
+            analyses["typical_units"] = []
+            for percentile in (25, 50, 75):
+                rank = round((len(order) - 1) * percentile / 100)
+                unit = order[rank]
+                curve = tuning_example(rate, nuisance, counts, units, loss, unit=unit)
+                curve.update(
+                    percentile=percentile, training_spikes_s=float(mean_firing[unit])
+                )
+                analyses["typical_units"].append(curve)
             # Equal weight to 10 and 14 Hz for each unit's paired test errors.
             per_unit = np.mean(
                 [errors[rate[near] == hz].mean(0) for hz in NEAR], axis=0
@@ -259,6 +441,13 @@ def session_result(session, video_root):
                 dict(**key, mse=e.tolist(), step_selected=bool(sel))
                 for key, e, sel in zip(ids, per_unit, selected, strict=True)
             ]
+            flip, welch = step_improvement_tests(errors[:, selected], rate[near])
+            for idx, p_flip, p_welch in zip(
+                np.flatnonzero(selected), flip, welch, strict=True
+            ):
+                summary["units"][idx].update(
+                    p_flip=float(p_flip), p_welch=float(p_welch)
+                )
             all_errors = np.empty((*counts.shape, 3))
             for hz in np.unique(rate):
                 single, _ = holdout(rate, nuisance, counts, [hz], basis, roughness)
@@ -266,14 +455,7 @@ def session_result(session, video_root):
             analyses["leave_one_rate_out"] = summarize(all_errors, rate, choice)
         analyses[f"joint_{spacing}hz_knots"] = summary
     return dict(
-        session=session,
-        subject=subject,
-        n_units=len(units),
-        n_trials=int(keep.sum()),
-        n_eligible=len(keep),
-        excluded_trial_nums=trials.trial_num[~keep].astype(int).tolist(),
-        n_missing_motion=int((~np.isfinite(motion).all(axis=1)).sum()),
-        n_missing_exit=int((~np.isfinite(post_exit)).sum()),
+        **metadata,
         mse_order=["controls", "smooth", "smooth_plus_step"],
         **analyses,
     )
@@ -324,11 +506,101 @@ def plot(rows):
         return save_figure(fig, output)
 
 
+def _draw_curve(ax, curve):
+    colors = [CONCEPT_COLORS["visual"], CONCEPT_COLORS["task"]]
+    hz = np.asarray(curve["rate_hz"])
+    ax.axvline(CATEGORY_BOUNDARY_HZ, ls=":", lw=0.9, color="0.55")
+    (smooth,) = ax.plot(hz, curve["smooth"], color=colors[0], lw=1.8)
+    (step,) = ax.plot(hz, curve["smooth_plus_step"], color=colors[1], lw=1.6, ls="--")
+    markers = []
+    for held in (False, True):
+        points = [v for v in curve["observed"] if (v["rate_hz"] in NEAR) == held]
+        handle = ax.errorbar(
+            [p["rate_hz"] for p in points],
+            [p["mean"] for p in points],
+            yerr=[p["sem"] or 0 for p in points],
+            fmt="o",
+            ms=4.4,
+            color="0.15",
+            mfc="white" if held else "0.15",
+            elinewidth=0.8,
+            capsize=2,
+            zorder=4,
+        )
+        markers.append(handle)
+    return [smooth, step, *markers]
+
+
+def _curve_legend(fig, handles):
+    colors = [CONCEPT_COLORS["visual"], CONCEPT_COLORS["task"]]
+    legend = fig.legend(
+        handles,
+        ["Smooth rate", "Smooth rate + step", "Training mean", "Held-out mean"],
+        loc="upper center",
+        ncol=4,
+        frameon=False,
+    )
+    for label, color in zip(legend.get_texts()[:2], colors, strict=True):
+        label.set_color(color)
+
+
+def plot_tuning_examples(rows):
+    with plt.rc_context(FIGURE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(7.4, 5.2), sharex=True)
+        fig.subplots_adjust(
+            left=0.13, bottom=0.14, right=0.98, top=0.86, hspace=0.45, wspace=0.26
+        )
+        handles = []
+        for ax, row in zip(axes.flat, rows, strict=True):
+            curve = row["tuning_example"]
+            handles = _draw_curve(ax, curve)
+            ax.set(title=row["subject"], xticks=np.arange(4, 21, 2), xlim=(3.4, 20.6))
+        label_panels(axes.flat, x=-0.13)
+        fig.supxlabel("Flash rate (Hz)", fontsize=9, y=0.04)
+        fig.supylabel(
+            "Adjusted response (square-root count scale)", fontsize=9, x=0.035
+        )
+        _curve_legend(fig, handles)
+        output = OUT / "tuning_curves"
+        fig.savefig(figure_path(output).with_suffix(".pdf"), bbox_inches="tight")
+        return save_figure(fig, output)
+
+
+def plot_typical_units(rows):
+    with plt.rc_context(FIGURE_STYLE):
+        fig, axes = plt.subplots(len(rows), 3, figsize=(8.1, 7.7), sharex=True)
+        fig.subplots_adjust(
+            left=0.15, bottom=0.085, right=0.985, top=0.895, hspace=0.43, wspace=0.29
+        )
+        for i, row in enumerate(rows):
+            for j, curve in enumerate(row["typical_units"]):
+                ax = axes[i, j]
+                handles = _draw_curve(ax, curve)
+                ax.set(xlim=(3.4, 20.6), xticks=[4, 8, 12, 16, 20])
+                if i == 0:
+                    ax.set_title(
+                        ["25th percentile", "Median firing", "75th percentile"][j],
+                        pad=10,
+                    )
+                if j == 0:
+                    ax.set_ylabel(
+                        row["subject"], fontsize=9, fontweight="bold", labelpad=8
+                    )
+        label_panels(axes.flat, x=-0.075, y=1.0)
+        _curve_legend(fig, handles)
+        fig.supxlabel("Flash rate (Hz)", fontsize=9, y=0.025)
+        fig.supylabel("Adjusted response (square-root count scale)", fontsize=9, x=0.02)
+        output = OUT / "typical_tuning_curves"
+        fig.savefig(figure_path(output).with_suffix(".pdf"), bbox_inches="tight")
+        return save_figure(fig, output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--video-root", type=Path, default=Path("results/glm"))
     args = parser.parse_args()
     rows = [session_result(session, args.video_root) for session in SESSIONS]
+    correct_step_tests(rows)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "rate_tuning_step.json").write_text(
         json.dumps(rows, indent=2, allow_nan=False) + "\n"
@@ -341,6 +613,8 @@ def main():
             flush=True,
         )
     print(plot(rows))
+    print(plot_tuning_examples(rows))
+    print(plot_typical_units(rows))
 
 
 if __name__ == "__main__":

@@ -50,3 +50,47 @@ def test_smooth_curve_generalizes_to_unseen_interior_rates():
     basis, roughness = tuning.spline_terms(rate, 2)
     loss, _ = tuning.holdout(rate, nuisance, response, tuning.NEAR, basis, roughness)
     assert loss[:, 0, 1].mean() < 0.04 * loss[:, 0, 0].mean()
+
+
+def test_displayed_jump_and_held_out_observations():
+    import pandas as pd
+
+    rate = np.repeat([4, 6, 8, 10, 14, 16, 18, 20], 12)
+    nuisance = np.random.default_rng(4).normal(size=(len(rate), 1))
+    counts = np.column_stack([5 + rate / 8, 5 + 2 * (rate > 12)]) + nuisance
+    units = pd.DataFrame({"probe_num": [0, 0], "unit_id": [7, 11]})
+    basis, roughness = tuning.spline_terms(rate, 2)
+    near = np.isin(rate, tuning.NEAR)
+
+    def example(y):
+        loss = tuning._validation_loss(rate, nuisance, y, near, basis, roughness)
+        return tuning.tuning_example(rate, nuisance, y, units, loss)
+
+    curve = example(counts)
+    assert curve["unit"]["unit_id"] == 11
+    np.testing.assert_allclose(curve["step_size"], 2, atol=1e-4)
+    counts[near] += 3
+    changed = example(counts)
+    np.testing.assert_array_equal(
+        curve["smooth_plus_step"], changed["smooth_plus_step"]
+    )
+    np.testing.assert_array_equal(curve["smooth"], changed["smooth"])
+    for old, new in zip(curve["observed"], changed["observed"], strict=True):
+        expected = 3 if old["rate_hz"] in tuning.NEAR else 0
+        np.testing.assert_allclose(new["mean"] - old["mean"], expected, atol=1e-10)
+
+
+def test_step_improvement_randomization_includes_ties_and_weights_rates_equally():
+    from itertools import product
+
+    rate = np.array([10, 10, 14, 14, 14])
+    delta = np.array([2, 2, -1, -2, -2])
+    errors = np.zeros((len(rate), 2, 3))
+    errors[:, 0, 1] = 4 + delta
+    errors[:, 0, 2] = 4
+    flip, _ = tuning.step_improvement_tests(errors, rate)
+    null = []
+    for signs in product([-1, 1], repeat=len(rate)):
+        signed = delta * signs
+        null.append((signed[:2].mean() + signed[2:].mean()) / 2)
+    np.testing.assert_allclose(flip, [np.mean(np.array(null) >= null[-1]), 1.0])
