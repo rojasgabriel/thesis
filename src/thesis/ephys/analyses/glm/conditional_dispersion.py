@@ -81,14 +81,15 @@ def self_check():
         assert abs(a.sum() / b.sum() - 1) < 0.1
 
 
-def unit_predictions(data_root, name):
+def unit_predictions(data_root, name, path=None):
     """Yield each unit's observed counts and out-of-fold expected counts.
 
     Arrays are trials x bins on the saved GLM grid; ``scored`` marks valid
     held-out bins. Each fold must reproduce its saved held-out likelihood.
+    ``path`` is the fit root (default: the full model under results/glm).
     """
     subject, date = name.split("_", 1)
-    path = data_root / "results/glm" / name
+    path = path or data_root / "results/glm" / name
     units = pd.read_pickle(
         data_root
         / "figures/cache"

@@ -5,7 +5,8 @@ standardized numeric design. `write_stimulus_windows` selects trials, lays down
 the equal first-flash bin grid, fixes the 60/20/20 whole-trial split, and maps
 camera frames to trial windows. From that window file the rest of the module
 builds every regressor column: the task and sensory regressors (flash kernel,
-the short-interval flash term, the stimulus-during-hold kernel, withdrawal),
+the short-interval flash term, the stimulus-during-hold kernel, withdrawal,
+the port-entry and choice kernels of the lean models),
 the contemporaneous motion-energy video PCs, and each unit's own strictly past spike-history block. `prepare_common_design`
 writes the shared task and video columns to a memmapped `.npy`;
 `build_unit_history` and `_design_with_history` add the per-unit history block
@@ -54,6 +55,12 @@ VIDEO_COMPONENT_COUNTS = (10,)
 # Flash kernel: this long after each flash, with this many bases.
 FLASH_WINDOW_S = 0.15
 FLASH_BASES = 8
+# None: the flash bases are linear (even in t). A number: they are even in
+# log(t + this stretch), as `StretchedCosineBasis`, close together after the
+# flash and wider later. Alex Huk (2026-12-05): a log basis assumes that the
+# time scale broadens over time; which spacing works better is an empirical
+# question, so try both.
+FLASH_LOG_STRETCH_S = None
 # The flash kernel by the gap from the flash before: one kernel for each gap
 # class, and no common kernel. A class is the flashes with a gap up to its
 # limit; the last class has the longer gaps and the first flash of a trial,
@@ -69,6 +76,32 @@ FLASH_BASES = 8
 FLASH_GAP_EDGES_S = ()
 FLASH_GAP = "flash_gap"
 FLASH_COMMON = "visual_flash"
+# The rule that puts each modeled flash in one class, with one kernel for each
+# class (`flash_classes`). "gap": the gap classes above. "first": the first
+# flash of a trial | every other flash. "period": the first flash | a later
+# flash before the center exit | a flash at or after the center exit (the
+# period of the flash time, as `flash_after_exit`). "period_first": as
+# "period", with the flashes after the exit split as those in the port: the
+# first flash at or after the center exit of a trial | every later one. The
+# lean models use the last three (`lean.py`). The names do not start with the name of an older term,
+# because some analyses find the flash columns by the start of their name.
+FLASH_CLASS_RULE = "gap"
+FLASH_FIRST = "flash_first"
+FLASH_OTHER = "flash_other"
+FLASH_LATER_IN_PORT = "flash_later_in_port"
+FLASH_POST_EXIT = "flash_post_exit"
+FLASH_EXIT_FIRST = "flash_exit_first"
+FLASH_EXIT_LATER = "flash_exit_later"
+FLASH_CLASS_NAMES = {
+    "first": (FLASH_FIRST, FLASH_OTHER),
+    "period": (FLASH_FIRST, FLASH_LATER_IN_PORT, FLASH_POST_EXIT),
+    "period_first": (
+        FLASH_FIRST,
+        FLASH_LATER_IN_PORT,
+        FLASH_EXIT_FIRST,
+        FLASH_EXIT_LATER,
+    ),
+}
 # The gap from the flash before, as a modifier (the design from 2026-10-17,
 # decided with Gabriel for a reading in words): one common kernel on every
 # flash, and a second kernel on the flashes with a flash up to
@@ -245,6 +278,55 @@ PREVIOUS_OUTCOME = "previous_outcome"
 # the exit a term of its own.
 RESPONSE_PERIOD_TERM = True
 RESPONSE_PERIOD = "response_period"
+# Port entry (2026-12-02, asked by Alex Huk for the lean models: "port
+# fixation"): one impulse at the center entry of each trial, with a causal
+# kernel over `PORT_ENTRY_WINDOW_S` and 0 after it. It is the rate change of
+# the fixation, on the event that starts it. Unlike the fixation kernel
+# (`HOLD_KERNEL`) it is not cut at the center exit and does not keep its last
+# value after the window: Alex rejects held (square-wave) regressors. The bases
+# are those of that kernel: 10 raised cosines, even in log(t + 50 ms). The
+# window is the largest 95th percentile of the time from the center entry to
+# the center exit over the four sessions of the lean models, rounded to 50 ms
+# (GRB006 0.77, GRB064 0.98, GRB061 1.01, GRB068 0.92 s).
+PORT_ENTRY_KERNEL = False
+PORT_ENTRY = "port_entry"
+PORT_ENTRY_WINDOW_S = 1.0
+PORT_ENTRY_BASES = 10
+PORT_ENTRY_LOG_STRETCH_S = 0.05
+# Choice (2026-12-02, asked by Alex Huk: "a sided response term: 2 variables,
+# each an impulse, at the time of a leftward or a rightward choice"): one
+# impulse at the center exit, in `CHOICE_LEFT` for a trial with a left response
+# and in `CHOICE_RIGHT` for a right response, so each exit is in exactly one of
+# the two. Two kernels, not one kernel with a ±1 sign (`TURN_DIRECTION`). Each
+# is causal over `CHOICE_WINDOW_S`, with the shape of the `exit_basis` (8 raised
+# cosines, even in log(t + `EXIT_LOG_STRETCH_S`)), and 0 after it: no held last
+# value. The window is the largest 95th percentile of the time from the center
+# exit to the response entry over the sessions other than GRB061, rounded to
+# 50 ms (GRB006 1.04, GRB064 0.96, GRB068 0.78 s). GRB061 has a long tail
+# (p90 1.22, p95 1.44, p99 1.94 s); a window of 1.45 s left the last basis with
+# almost no data in GRB068, and its fits of 2026-12-02 (jobs 8846 and 8847)
+# failed in cross-validation with non-finite predictions. So in GRB061 the
+# trials that take longer than 1.05 s to reach the response port have modeled
+# bins after the window with no choice kernel.
+CHOICE_KERNELS = False
+CHOICE_LEFT = "choice_left"
+CHOICE_RIGHT = "choice_right"
+CHOICE_WINDOW_S = 1.05
+CHOICE_BASES = 8
+# The name of the lean model of `lean.MODELS` that this design is, else None
+# (the full design). `THESIS_GLM_MODEL` (a name of `lean.MODELS`) sets that model for a
+# whole run, also in the worker processes, which import this module again.
+MODEL = None
+if os.environ.get("THESIS_GLM_MODEL"):
+    from thesis.ephys.analyses.glm.lean import MODELS as _MODELS
+
+    _model = os.environ["THESIS_GLM_MODEL"]
+    if _model not in _MODELS:
+        raise ValueError(f"THESIS_GLM_MODEL: {_model} is not one of {list(_MODELS)}.")
+    for _name, _value in _MODELS[_model].items():
+        if _name not in globals():
+            raise ValueError(f"THESIS_GLM_MODEL: {_name} is not a design attribute.")
+        globals()[_name] = _value
 # `THESIS_GLM_TERMS` switches terms on for a whole run, also in the worker
 # processes, which import this module again: a comma-separated list of the
 # switch names above, for example "PREVIOUS_OUTCOME_COLUMN".
@@ -290,7 +372,7 @@ class StretchedCosineBasis(BasisFunction):
     """
 
     def __init__(
-        self, n_funcs: int, post_s: float, binwidth_s: float, stretch_s: float
+        self, n_funcs: int, post_s: float, binwidth_s: float | None, stretch_s: float
     ):
         self.n_funcs = n_funcs
         self.stretch_s = stretch_s
@@ -393,6 +475,17 @@ def write_stimulus_windows(
         if chosen.sum() != len(set(trial_numbers)) or not eligible[chosen].all():
             raise ValueError("Every trial of the subset must be an eligible trial.")
         eligible &= chosen
+    # Leave out a trial whose window starts before the window of the kept
+    # trial before it ends (a fast trial; GRB068 20261123 trial 97), so that
+    # no bin is in two windows.
+    overlapping = np.zeros(len(eligible), dtype=bool)
+    previous_stop = -np.inf
+    for row in np.flatnonzero(eligible):
+        if first[row] - PRE_S < previous_stop:
+            overlapping[row] = True
+        else:
+            previous_stop = first[row] + POST_S
+    eligible &= ~overlapping
     bins = trial_bins(first[eligible])
     starts, stops = bins["window_start_s"], bins["window_stop_s"]
     summary = dict(
@@ -405,6 +498,9 @@ def write_stimulus_windows(
         eligible_trials=int(eligible.sum()),
         trial_subset=trial_numbers is not None,
         completed_trials_missing_events=missing_events,
+        overlapping_trials_excluded=[
+            int(n) for n in trials["trial_num"].to_numpy()[overlapping]
+        ],
         bins_per_trial=len(bins["relative_bin_centers_s"]),
         grid_source="damn.alignment.construct_timebins",
         actual_window_edges_s=bins["relative_bin_edges_s"][[0, -1]].tolist(),
@@ -490,38 +586,65 @@ def write_stimulus_windows(
     print(json.dumps(summary, indent=2))
 
 
-def task_temporal_bases() -> dict[str, BasisFunction]:
-    """Return the temporal basis used for each sensory or task regressor."""
+def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
+    """Return task bases, optionally leaving construction to the master matrix."""
     # Most flashes are 40 ms apart. Linear spacing keeps resolution across the
     # short response window instead of spending log-spaced bases below 10 ms.
-    flash = RaisedCosineBasis(FLASH_BASES, 0, FLASH_WINDOW_S + BINWIDTH_S, BINWIDTH_S)
+    binwidth_s = None if defer else BINWIDTH_S
+    flash = (
+        RaisedCosineBasis(FLASH_BASES, 0, FLASH_WINDOW_S + BINWIDTH_S, binwidth_s)
+        if FLASH_LOG_STRETCH_S is None
+        else StretchedCosineBasis(
+            FLASH_BASES, FLASH_WINDOW_S + BINWIDTH_S, binwidth_s, FLASH_LOG_STRETCH_S
+        )
+    )
     withdrawal = RaisedCosineBasis(
         WITHDRAWAL_BASES,
         WITHDRAWAL_PRE_S + BINWIDTH_S * (WITHDRAWAL_PRE_S > 0),
         WITHDRAWAL_WINDOW_S + BINWIDTH_S,
-        BINWIDTH_S,
+        binwidth_s,
     )
     bases = {
         FLASH_COMMON: flash,
-        **{name: flash for name in flash_gap_names()},
+        **{name: flash for name in flash_class_names()},
         FLASH_JUST_BEFORE: flash,
         FLASH_AFTER_EXIT: flash,
         FLASH_RECOVERY: flash,
         FLASH_SIDE: flash,
         "hold": (
             StretchedCosineBasis(
-                HOLD_BASES, HOLD_WINDOW_S + BINWIDTH_S, BINWIDTH_S, HOLD_LOG_STRETCH_S
+                HOLD_BASES, HOLD_WINDOW_S + BINWIDTH_S, binwidth_s, HOLD_LOG_STRETCH_S
             )
             if HOLD_LOG_STRETCH_S
             else RaisedCosineBasis(
-                HOLD_BASES, 0, HOLD_WINDOW_S + BINWIDTH_S, BINWIDTH_S
+                HOLD_BASES, 0, HOLD_WINDOW_S + BINWIDTH_S, binwidth_s
             )
         ),
         "withdrawal": withdrawal,
+        PORT_ENTRY: StretchedCosineBasis(
+            PORT_ENTRY_BASES,
+            PORT_ENTRY_WINDOW_S + BINWIDTH_S,
+            binwidth_s,
+            PORT_ENTRY_LOG_STRETCH_S,
+        ),
+        # One basis object for both sides.
+        **dict.fromkeys(
+            (CHOICE_LEFT, CHOICE_RIGHT),
+            StretchedCosineBasis(
+                CHOICE_BASES,
+                CHOICE_WINDOW_S + BINWIDTH_S,
+                binwidth_s,
+                EXIT_LOG_STRETCH_S,
+            ),
+        ),
     }
+    if not PORT_ENTRY_KERNEL:
+        del bases[PORT_ENTRY]
+    if not CHOICE_KERNELS:
+        del bases[CHOICE_LEFT], bases[CHOICE_RIGHT]
     if not HOLD_KERNEL:
         del bases["hold"]
-    if FLASH_GAP_EDGES_S:
+    if flash_class_names():
         del bases[FLASH_COMMON]
     if not FLASH_AFTER_EXIT_TERM:
         del bases[FLASH_AFTER_EXIT]
@@ -543,10 +666,69 @@ def flash_gap_names() -> list[str]:
     ] * bool(FLASH_GAP_EDGES_S)
 
 
+def flash_class_names() -> list[str]:
+    """Return the name of the kernel of each flash class; none for one common kernel."""
+    if FLASH_CLASS_RULE == "gap":
+        return flash_gap_names()
+    return list(FLASH_CLASS_NAMES[FLASH_CLASS_RULE])
+
+
+def flash_classes(trials) -> list[tuple[str, np.ndarray, str]]:
+    """Return the name, flash mask and coding of each flash class.
+
+    The masks are over the modeled flashes, in the order of `flash_events`.
+    Each modeled flash must be in exactly one class. Empty with one common
+    kernel. A new rule (for example time bins from the first flash) is one
+    more branch here, with its names in `FLASH_CLASS_NAMES`.
+    """
+    names = flash_class_names()
+    if not names:
+        return []
+    first = np.isinf(flash_gaps(trials))
+    if FLASH_CLASS_RULE == "gap":
+        index = flash_gap_class(trials)
+        limits = [f"{1000 * limit:.0f}" for limit in FLASH_GAP_EDGES_S]
+        codings = [
+            *(f"flashes with a gap up to {limit} ms" for limit in limits),
+            f"flashes with a gap above {limits[-1]} ms, and the first flash of a trial",
+        ]
+        masks = [index == value for value in range(len(names))]
+    elif FLASH_CLASS_RULE == "first":
+        codings = ["the first flash of a trial", "every other flash"]
+        masks = [first, ~first]
+    elif FLASH_CLASS_RULE == "period":
+        after = flash_after_exit(trials).astype(bool)
+        codings = [
+            "the first flash of a trial",
+            "a later flash before the center exit",
+            "a later flash at or after the center exit",
+        ]
+        masks = [first, ~first & ~after, after]
+    elif FLASH_CLASS_RULE == "period_first":
+        after = flash_after_exit(trials).astype(bool)
+        # The flash before in the same trial was after the exit too. A first
+        # flash of a trial is never after the exit (`flash_after_exit`).
+        before = np.roll(after, 1)
+        before[first] = False
+        exit_first = after & ~before
+        codings = [
+            "the first flash of a trial",
+            "a later flash before the center exit",
+            "the first flash at or after the center exit",
+            "a later flash after the center exit",
+        ]
+        masks = [first, ~first & ~after, exit_first, after & ~exit_first]
+    else:
+        raise ValueError(f"Unknown flash class rule {FLASH_CLASS_RULE!r}.")
+    if not np.all(np.sum(masks, axis=0) == 1):
+        raise ValueError("Each modeled flash must be in exactly one flash class.")
+    return list(zip(names, masks, codings, strict=True))
+
+
 def gap_flash_terms() -> list[str]:
     """Return the flash terms that code the gap: the classes, or common + modifier."""
-    if FLASH_GAP_EDGES_S:
-        return flash_gap_names()
+    if flash_class_names():
+        return flash_class_names()
     return [FLASH_COMMON, *[FLASH_JUST_BEFORE] * FLASH_JUST_BEFORE_TERM]
 
 
@@ -710,24 +892,19 @@ def session_drift_columns(trial_times: np.ndarray) -> np.ndarray:
 
 def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[dict]]:
     """Build the sensory and task columns: DAMN event kernels and the port state."""
-    bases = task_temporal_bases()
+    bases = task_temporal_bases(defer=True)
     holds = trials["center_exit_s"].to_numpy(dtype=float) - np.asarray(alignments)
     flashes = flash_events(trials)
-    gap_class = flash_gap_class(trials)
     just_before = flash_gaps(trials) <= FLASH_JUST_BEFORE_S
-    limits_ms = [f"{1000 * limit:.0f}" for limit in FLASH_GAP_EDGES_S]
-    gap_coding = [
-        *(f"flashes with a gap up to {limit} ms" for limit in limits_ms),
-        (
-            f"flashes with a gap above {limits_ms[-1]} ms, and the first flash of a trial"
-            if limits_ms
-            else ""
-        ),
-    ]
+    exits = trials["center_exit_s"].to_numpy(dtype=float)
+    left = trials["response"].to_numpy() == -1
+    right = trials["response"].to_numpy() == 1
+    if CHOICE_KERNELS and left.sum() + right.sum() != len(trials):
+        raise ValueError("Each center exit must be in exactly one choice term.")
     specifications = [
         *(
-            (name, flashes[gap_class == index], None, "sensory", gap_coding[index])
-            for index, name in enumerate(flash_gap_names())
+            (name, flashes[mask], None, "sensory", coding)
+            for name, mask, coding in flash_classes(trials)
         ),
         (
             FLASH_COMMON,
@@ -781,23 +958,44 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             "task",
             "one withdrawal per completed trial",
         ),
+        (
+            PORT_ENTRY,
+            trials["center_entry_s"].to_numpy(dtype=float),
+            None,
+            "task",
+            f"one kernel on the center entry, 0 after {PORT_ENTRY_WINDOW_S} s",
+        ),
+        (
+            CHOICE_LEFT,
+            exits[left],
+            None,
+            "task",
+            f"one kernel on the center exit of a left trial, 0 after {CHOICE_WINDOW_S} s",
+        ),
+        (
+            CHOICE_RIGHT,
+            exits[right],
+            None,
+            "task",
+            f"one kernel on the center exit of a right trial, 0 after {CHOICE_WINDOW_S} s",
+        ),
     ]
+    specifications = [spec for spec in specifications if spec[0] in bases]
     design = DesignMatrix(alignments, PRE_S, POST_S, BINWIDTH_S)
-    manifest = []
-    for name, times, values, group, coding in specifications:
-        if name not in bases:
-            continue
-        basis = bases[name]
+    for name, times, values, group, _ in specifications:
         design.add_regressor(
             EventRegressor(
                 name,
                 times,
-                BINWIDTH_S,
                 event_values=values,
-                basis_objects=[basis],
+                basis_objects=[bases[name]],
                 tags=group.split(),
             )
         )
+    design.build_matrix()
+    manifest = []
+    for name, times, _, group, coding in specifications:
+        basis = design.select(name=name).basis_functions[0]
         manifest.append(
             {
                 "name": name,
@@ -811,7 +1009,6 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
                 "coding": coding,
             }
         )
-    design.build_matrix()
     centers, _, _ = construct_timebins(PRE_S, POST_S, BINWIDTH_S)
     times = np.asarray(alignments, dtype=float)[:, None] + centers
     before_exit = times < trials["center_exit_s"].to_numpy(dtype=float)[:, None]
@@ -823,7 +1020,8 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             # No step goes with the kernel. In a trial with a hold longer than
             # the window, the kernel keeps its last value up to the center exit.
             beyond = (times - np.asarray(alignments)[:, None]) > HOLD_WINDOW_S
-            values[beyond.ravel(), columns] = bases["hold"].basis[-1]
+            hold_basis = design.select(name="hold").basis_functions[0]
+            values[beyond.ravel(), columns] = hold_basis.basis[-1]
             values[:, columns] *= before_exit.ravel()[:, None]
             item["trials_longer_than_window"] = int(np.sum(holds > HOLD_WINDOW_S))
         cursor += item["columns"]
@@ -942,9 +1140,10 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
     return np.column_stack((values, in_port.ravel())), manifest
 
 
-def spike_history_basis() -> RaisedCosineBasis:
+def spike_history_basis(*, defer: bool = False) -> RaisedCosineBasis:
     """Return 10 log-spaced functions at strictly past lags 1 through 100 ms."""
-    return RaisedCosineBasis(HISTORY_COLUMNS, 0, 0.1, BINWIDTH_S, log_scale=True)
+    binwidth_s = None if defer else BINWIDTH_S
+    return RaisedCosineBasis(HISTORY_COLUMNS, 0, 0.1, binwidth_s, log_scale=True)
 
 
 def build_unit_history(alignments: np.ndarray, spike_times: np.ndarray) -> np.ndarray:
@@ -958,8 +1157,7 @@ def build_unit_history(alignments: np.ndarray, spike_times: np.ndarray) -> np.nd
         EventRegressor(
             "self_history",
             np.asarray(spike_times, dtype=float) + BINWIDTH_S,
-            BINWIDTH_S,
-            basis_objects=[spike_history_basis()],
+            basis_objects=[spike_history_basis(defer=True)],
             tags="history",
         )
     )
@@ -1043,11 +1241,13 @@ def prepare_common_design(windows: Path, video: Path, output: Path) -> None:
     """Build and save the shared task and motion-energy design columns."""
     prepared = _load_windows(windows)
     trials = _load_selected_trials(prepared)
+    # A model with no video (`lean.py`) has no PCs here.
+    components = max(VIDEO_COMPONENT_COUNTS, default=0)
     with np.load(video, allow_pickle=False) as data:
         frame_times = data["frame_times_s"].copy()
         # The video file has more PCs than the model can use; keep the first ones.
-        scores = data["scores"][:, : max(VIDEO_COMPONENT_COUNTS)].copy()
-    if scores.ndim != 2 or scores.shape[1] != max(VIDEO_COMPONENT_COUNTS):
+        scores = data["scores"][:, :components].copy()
+    if scores.ndim != 2 or scores.shape[1] != components:
         raise ValueError("The video file has too few motion-energy PCs.")
     if len(frame_times) != len(scores):
         raise ValueError("Video times and score rows must match.")
@@ -1141,7 +1341,12 @@ def prepare_common_design(windows: Path, video: Path, output: Path) -> None:
         else None,
         "flash_recovery_tau_s": FLASH_RECOVERY_TAU_S if FLASH_RECOVERY_TERM else None,
         "band_scales": BAND_SCALES,
+        "model": MODEL,
     }
+    if MODEL is not None:
+        from thesis.ephys.analyses.glm.lean import MODELS
+
+        metadata["model_settings"] = MODELS[MODEL]
     matrix.flush()
     del matrix
     with metadata_partial.open("x") as handle:
@@ -1196,4 +1401,5 @@ def _common_design_is_current(output: Path) -> bool:
         and metadata.get("band_scales", dict.fromkeys(BAND_SCALES, 1.0)) == BAND_SCALES
         and metadata.get("flash_recovery_tau_s")
         == (FLASH_RECOVERY_TAU_S if FLASH_RECOVERY_TERM else None)
+        and metadata.get("model") == MODEL
     )

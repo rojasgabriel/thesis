@@ -14,7 +14,8 @@ A session enters `RECORDED` only with good cortical units and expert behavior
 initiated trials) like those of GRB006 and GRB064, and few movement-artifact
 units (`uv run movement-artifacts <subject> <session>`: stable units silent
 in the port, under 0.1 of their recording rate, with a broad spike, fw3m over
-0.25 ms; 0 in GRB006 20240821, GRB064 20261008 and GRB061 20261113).
+0.25 ms; 0 in GRB006 20240821, GRB064 20261008, GRB061 20261124 and GRB068
+20261123).
 
 GRB050 never learned the task and is out. GRB068 20261113 has expert waits
 (0.58 s required, 0.63 s median center-port time) but is out: 45 of its 100
@@ -23,15 +24,31 @@ fails the wait rule and has 12 stable units; in 20261110 and 20261112 the
 recording ended before the probe or behavior did, and they are not synced
 (Gabriel, 2026-11-15: keep it clean). GRB064 stays on 20261008: of its
 sessions that pass the wait rule, none has clearly more clean units or
-trials. GRB061 20261113 fails the wait rule (0.37 s required, 0.48 s median
-against 0.57 s for GRB006) and stays in provisionally, to see how its data
-look until better sessions come (Gabriel, 2026-11-15). It has no ephys session
-with 6 rates; it uses 4 (`MIN_RATES_BY_SUBJECT`).
+trials. GRB061 20261113 failed the wait rule (0.37 s required, 0.48 s median
+against 0.57 s for GRB006) and was in provisionally until better sessions
+came (Gabriel, 2026-11-15). Since 2026-11-25 (Gabriel) GRB061 uses 20261124
+and GRB068 uses 20261123, the first of their sessions to pass every rule:
+GRB061 20261124 has 245 good units (criteria 0), 0.58 s required and 0.65 s
+median center-port time, and 9 rates; GRB068 20261123 has 87 good units,
+0.58 s and 0.68 s, and 9 rates. In GRB068 20261123 the probe stopped before
+the task ended, so its last 3 of 251 trials (and all replays) have no neural
+data and the neural analyses leave them out. GRB061 20261118 fails the wait
+rule (0.46 s). In GRB061 20261123 the camera pulses do not align to the
+video frames. Earlier GRB061 ephys sessions have at most 4 rates, so the
+behavior sessions of GRB061 need only 4 (`MIN_RATES_BY_SUBJECT`).
+
+Mice implanted after training (`PRE_IMPLANT`): GRB061 and GRB068. Their
+behavior sessions are the expert sessions before the implant: discrimination sessions before their first ephys
+recording, with a median required wait (`required_wait_time`) of at least
+`EXPERT_WAIT_S` and at least `MIN_RATES` rates (Gabriel, 2026-11-23: show their
+expert sessions in the behavior figures). `BEHAVIOR_SUBJECTS` lists all mice of
+the behavior figures.
 
 Trials: visual (flashes only) and multisensory (flashes and clicks at the same
 rate; `stim_events` holds the flash times), in `MODALITIES`; auditory-only
 trials are left out. The column `modality` says which. Completed (no early withdrawal) with a left or right choice, with a full
-`STIM_S` train. The previous side and outcome
+`STIM_S` train. Sessions in which a train repeats each second past `STIM_S`
+(GRB068 until 2026-08-28, about 31 s) are out (Gabriel, 2026-11-27). The previous side and outcome
 are taken before this filter (the trial just before, of any kind).
 
 Times are from the Bpod clock: the flash times (`stim_events`) count from
@@ -51,9 +68,13 @@ from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ
 RECORDED = {
     "GRB006": "20240821_121447",
     "GRB064": "20261008_143359",
-    "GRB061": "20261113_133142",
+    "GRB061": "20261124_150239",
+    "GRB068": "20261123_161832",
 }
 SUBJECTS = tuple(RECORDED)
+PRE_IMPLANT = ("GRB061", "GRB068")
+BEHAVIOR_SUBJECTS = ("GRB006", "GRB064", *PRE_IMPLANT)
+EXPERT_WAIT_S = 0.5
 # The one list of the analyzed sessions; the neural analyses import it.
 SESSIONS = tuple(f"{subject}_{name}" for subject, name in RECORDED.items())
 MIN_RATES = 6
@@ -98,7 +119,16 @@ def _bpod_table(subject: str) -> pd.DataFrame:
         .reset_index()
     )
     table["stim_events"] = table["stim_events"].map(_flash_times)
-    return table
+    # A left join: old sessions have no required wait, and a projection with
+    # it would drop them.
+    waits = (
+        Chipmunk.trial_query(subject_name=subject)
+        .proj("required_wait_time")
+        .fetch(format="frame")
+        .reset_index()
+    )
+    keys = ["subject_name", "session_name", "trial_num"]
+    return table.merge(waits[[*keys, "required_wait_time"]], on=keys, how="left")
 
 
 def _flash_times(events) -> list[float]:
@@ -124,14 +154,26 @@ def task_trials(subject: str, recorded: bool = False) -> pd.DataFrame:
         & (table["stim_duration"] >= STIM_S - 1e-6)
         & (table["stim_events"].map(len) > 0)
     )
-    used &= table["session_name"].isin(_ephys_sessions(subject)["session_name"])
+    ephys = _ephys_sessions(subject)["session_name"]
+    if subject in PRE_IMPLANT and not recorded:
+        # Expert sessions before the implant (see the module docstring).
+        used &= table["session_name"] < ephys.min()
+        waits = table[used].groupby("session_name")["required_wait_time"].median()
+        used &= table["session_name"].isin(waits.index[waits >= EXPERT_WAIT_S])
+    else:
+        used &= table["session_name"].isin(ephys)
     used &= table["setting_modalities"].astype(str).isin(MODALITIES)
     trials = table[used].copy()
+    # A session with a train that repeats past STIM_S is out (see the docstring).
+    span = trials["stim_events"].map(lambda e: max(e) - min(e))
+    long = trials.loc[span >= STIM_S, "session_name"].unique()
+    trials = trials[~trials["session_name"].isin(long)].copy()
     if not np.allclose(trials["category_boundary"], CATEGORY_BOUNDARY_HZ):
         raise ValueError(f"{subject}: a boundary is not {CATEGORY_BOUNDARY_HZ} Hz.")
     by_session = trials.groupby("session_name")
     rates = by_session["stim_rate_vision"].nunique()
-    keep = rates.index[rates >= MIN_RATES_BY_SUBJECT.get(subject, MIN_RATES)]
+    least = MIN_RATES if subject in PRE_IMPLANT and not recorded else None
+    keep = rates.index[rates >= (least or MIN_RATES_BY_SUBJECT.get(subject, MIN_RATES))]
     if recorded:
         keep = [RECORDED[subject]]
     trials = trials[trials["session_name"].isin(keep)].copy()

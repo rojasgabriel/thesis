@@ -495,8 +495,8 @@ def main() -> None:
                 text.set_position(
                     (0.05, 0.64 if text.get_text() == subjects[0] else 0.56)
                 )
-        part_axis.set_xlabel("leak: no effect simulated\n(peak change / mean rate)")
-        part_axis.set_ylabel("real flash × after exit part\n(peak change / mean rate)")
+        part_axis.set_xlabel("leak: no effect simulated\n(peak change ÷ mean)")
+        part_axis.set_ylabel("real flash × after exit part\n(peak change ÷ mean)")
         gap_names = ("80+ ms gap", "40 ms gap")
         stats["leak, flash × after exit part, real minus leak (normalized)"] = {}
         for position, gap in enumerate((long_gap, short_gap)):
@@ -532,7 +532,7 @@ def main() -> None:
         rest_axis.set_xlabel("preceding gap")
         rest_axis.set_xlim(-0.5, 2.6)
         rest_axis.set_ylim(*PART_LIMITS)
-        rest_axis.set_ylabel("real minus leak\n(peak change / mean rate)")
+        rest_axis.set_ylabel("real minus leak\n(peak change ÷ mean)")
         pooled_points(
             level_axis,
             [p["level"] for p in parts],
@@ -542,7 +542,7 @@ def main() -> None:
         )
         level_axis.axhline(0, color=REFERENCE_COLOR, lw=0.6)
         level_axis.set_xlabel("fixation level of the unit\n(Δ log rate)")
-        level_axis.set_ylabel("leak, 80+ ms gap\n(peak change / mean rate)")
+        level_axis.set_ylabel("leak, 80+ ms gap\n(peak change ÷ mean)")
         label_panels(
             [gvif_axis, index_axis, pair_axis, agreement_axis, size_axis, half_axis],
             x=-0.25,

@@ -29,12 +29,19 @@ after the exit, so every unit has a value in both periods (paired).
   largest (after - before) / sqrt(after + before) over the in-port flashes at
   least 80 ms after the flash before (as `dataset_overview.py`). The rasters
   show the same trials in the same order on both axes.
-- Scatter: marker = mouse, color = the direction of the fixation modulation
-  (`hold_effect.fixation_groups`, `plotting.FIXATION_COLORS`). Light points:
-  units; open markers: the median of each mouse and fixation group.
+- Population figure: the units of all mice pooled (Gabriel, 2026-11-27):
+  PSTH mean ± SEM over units; scatter of units in one color; the increase of
+  all units with the pooled median and its hierarchical-bootstrap 95%
+  interval (mice, then units). By gap: the pooled median and its interval.
 - Display limit of the scatter (`SCATTER_LIMIT`): points past it are drawn at
   the edge as open triangles and stay in the statistics; the report lists
   them.
+
+- `--first`: the first flash of the trial (in the port, no flash before it,
+  so no adaptation) in place of the last in-port flash, against the same
+  first flash after the exit, in the same trials; only the population figure,
+  `exit_flash_population_first.svg` (Gabriel, 2026-11-23). The baseline is
+  the rate before the first flash (the pre-stimulus delay).
 
 - Fixation-suppressed units (`exit_flash_population_fixation_suppressed.svg`):
   the population figure for the flash-excited units whose fixation level is
@@ -51,6 +58,7 @@ Writes `figures/glm/exit_flash_examples.svg`, `exit_flash_population.svg`,
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -64,7 +72,6 @@ from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.fit import analysis_unit_indices
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
 from thesis.ephys.analyses.glm.hold_effect import (
-    FIXATION_GROUPS,
     fixation_groups,
     fixation_suppressed,
 )
@@ -72,13 +79,16 @@ from thesis.ephys.analyses.glm.peaks import load_excited_units, window_peak
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
     FIGURE_STYLE,
-    FIXATION_COLORS,
+    OBSERVED_COLOR,
     PERIOD_COLORS,
     POINT_ALPHA,
+    hierarchical_interval,
     label_panels,
     median_marker,
     mouse_marker,
     save_figure,
+    unit_curves,
+    unit_strip,
 )
 
 OUT = Path("results/glm")
@@ -91,6 +101,7 @@ GAPS = (40, 80, 120, 160, 200)
 SCATTER_LIMIT = (-1.0, 4.0)
 PORT, EXIT = PERIOD_COLORS["in port"], PERIOD_COLORS["after exit"]
 NAMES = {"in port": "last in port", "after exit": "first after exit"}
+PORT_LABEL_MS = 55  # where the in-port label sits under its line
 
 
 def mean_rate(spikes, first_flashes):
@@ -118,11 +129,14 @@ def session(sess, excited_ids):
     ev = {"in port": ([], []), "after exit": ([], [])}
     rank = []  # in-port flashes >= 80 ms after the flash before, to pick examples
     first = []
-    for times, en, ex, rp in zip(
+    first_paired = []  # the first flash of each trial with a pair
+    side = []  # the response side of each paired trial (1 right, -1 left)
+    for times, en, ex, rp, response in zip(
         trials["stim_pulse_times_s"],
         trials["center_entry_s"].to_numpy(float),
         trials["center_exit_s"].to_numpy(float),
         trials["response_port_entry_s"].to_numpy(float),
+        trials["response"].to_numpy(int),
         strict=True,
     ):
         t = np.asarray(times, float)
@@ -137,6 +151,9 @@ def session(sess, excited_ids):
             ev["in port"][1].append(gap[i])
             ev["after exit"][0].append(t[o])
             ev["after exit"][1].append(gap[o])
+            side.append(response)
+            if inside[0]:
+                first_paired.append((t[0], t[o]))
         for g in GAPS:
             cls = (gap >= g) & np.isfinite(gap) if g == GAPS[-1] else gap == g
             if (inside & cls).any() and (outside & cls).any():
@@ -159,6 +176,8 @@ def session(sess, excited_ids):
         mean_rate=rate,
         exc=exc,
         rank=np.asarray(rank),
+        first_paired=np.asarray(first_paired).reshape(-1, 2),
+        side=np.asarray(side),
         byg={g: {k: np.asarray(v) for k, v in d.items()} for g, d in byg.items()},
     )
 
@@ -192,7 +211,8 @@ def plot_examples(data, report):
             r = np.array([counts(d["spikes"][u], d["rank"]).mean(0) for u in cand])
             after, before = r[:, PEAK].sum(1), r[:, BASE].mean(1) * PEAK.sum()
             vis = (after - before) / np.sqrt(np.maximum(after + before, 1e-9))
-            top = [cand[i] for i in np.argsort(vis)[::-1][:2]]
+            # Four columns in all: two units per mouse with 2 mice, one with 4.
+            top = [cand[i] for i in np.argsort(vis)[::-1][: max(1, 4 // len(data))]]
             report[d["subject"] + "_examples"] = [int(d["ids"][u]) for u in top]
             n = len(d["ev"]["in port"][0])
             for u in top:
@@ -256,15 +276,17 @@ def plot_examples(data, report):
 
 
 def plot_population(data, report, name="exit_flash_population", tag=""):
-    """Mean PSTH of the flash-excited units of each mouse, and the paired peak scatter."""
+    """Mean PSTH of the flash-excited units (mice and their mean), the paired peak
+    scatter of the units, and the peak increase of each mouse."""
     with plt.rc_context(FIGURE_STYLE):
         fig, ax = plt.subplots(
-            1, 3, figsize=(12, 4.2), gridspec_kw={"width_ratios": (1, 1, 1.15)}
+            1, 3, figsize=(12, 4.2), gridspec_kw={"width_ratios": (1, 1.05, 0.55)}
         )
+        a = ax[0]
         allp = {"in port": [], "after exit": []}
-        for j, d in enumerate(data):
-            a = ax[j]
-            for k, c in (("in port", PORT), ("after exit", EXIT)):
+        curves = {"in port": [], "after exit": []}
+        for d in data:
+            for k in curves:
                 tr = np.array(
                     [
                         rates(d["spikes"][u], d["ev"][k][0])
@@ -272,30 +294,7 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
                         for u in d["exc"]
                     ]
                 )
-                m, se = tr.mean(0), tr.std(0, ddof=1) / np.sqrt(len(tr))
-                a.plot(1000 * CENTERS, m, color=c)
-                a.fill_between(1000 * CENTERS, m - se, m + se, color=c, alpha=0.2, lw=0)
-                if j == 0:
-                    # One legend per figure, next to its line: the after-exit
-                    # label right of its peak, the in-port label under its line.
-                    if k == "after exit":
-                        t = int(np.argmax(m))
-                        xy, va = (1000 * CENTERS[t] + 6, m[t]), "center"
-                    else:
-                        t = int(np.argmin(np.abs(1000 * CENTERS - 55)))
-                        xy, va = (1000 * CENTERS[t], m[t] - se[t] - 0.1), "top"
-                    a.text(*xy, NAMES[k], color=c, va=va, fontsize=7)
-            a.axvline(0, color="0.6", ls="--", lw=0.7)
-            a.set_xlabel("time from flash (ms)")
-            a.text(
-                0,
-                1.02,
-                d["subject"],
-                transform=a.transAxes,
-                va="bottom",
-            )
-            if j == 0:
-                a.set_ylabel("rate ÷ mean rate")
+                curves[k].append(tr)
             p = peaks(d)
             for k in allp:
                 allp[k].append(p[k])
@@ -308,53 +307,44 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
                 p=float(w.pvalue),
                 flashes={k: int(len(d["ev"][k][0])) for k in d["ev"]},
             )
-        ax[1].sharey(ax[0])
-        ax[0].autoscale()
-        a = ax[2]
+        for k, c in (("in port", PORT), ("after exit", EXIT)):
+            m = unit_curves(a, 1000 * CENTERS, curves[k], c)
+            # One legend per figure, next to its line: the after-exit label
+            # right of its peak, the in-port label under its line.
+            if k == "after exit":
+                t = int(np.argmax(m))
+                xy, va = (1000 * CENTERS[t] + 6, m[t] + 0.12), "bottom"
+            else:
+                t = int(np.argmin(np.abs(1000 * CENTERS - PORT_LABEL_MS)))
+                xy, va = (1000 * CENTERS[t], np.min(m) - 0.05), "top"
+            a.text(*xy, NAMES[k], color=c, va=va, fontsize=7)
+        a.axvline(0, color="0.6", ls="--", lw=0.7)
+        a.set_xlabel("time from flash (ms)")
+        a.set_ylabel("firing rate (÷ mean)")
+        units = sum(len(d["exc"]) for d in data)
+        a.text(
+            0,
+            1.02,
+            f"{units} units, {len(data)} mice (mean ± SEM over units)",
+            transform=a.transAxes,
+            va="bottom",
+            fontsize=7.5,
+        )
+        a = ax[1]
         x, y = np.concatenate(allp["in port"]), np.concatenate(allp["after exit"])
         lo, hi = SCATTER_LIMIT
         out = (x > hi) | (y > hi) | (x < lo) | (y < lo)
-        group = np.concatenate([d["group"][d["exc"]] for d in data])
-        marker = np.concatenate(
-            [
-                [mouse_marker(d["subject"], j)] * len(d["exc"])
-                for j, d in enumerate(data)
-            ]
+        color = OBSERVED_COLOR
+        a.scatter(x[~out], y[~out], s=22, color=color, alpha=POINT_ALPHA, lw=0)
+        a.scatter(
+            np.clip(x[out], lo, hi),
+            np.clip(y[out], lo, hi),
+            s=34,
+            marker="^",
+            facecolor="white",
+            edgecolor=color,
+            lw=0.9,
         )
-        for fixation in FIXATION_GROUPS:
-            color = FIXATION_COLORS[fixation]
-            for mk in np.unique(marker):
-                k = (group == fixation) & (marker == mk)
-                a.scatter(
-                    x[k & ~out],
-                    y[k & ~out],
-                    s=22,
-                    marker=mk,
-                    color=color,
-                    alpha=POINT_ALPHA,
-                    lw=0,
-                )
-                a.scatter(
-                    np.clip(x[k & out], lo, hi),
-                    np.clip(y[k & out], lo, hi),
-                    s=34,
-                    marker="^",
-                    facecolor="white",
-                    edgecolor=color,
-                    lw=0.9,
-                )
-        shown = [f for f in FIXATION_GROUPS if (group == f).any()]
-        for k, fixation in enumerate(shown):
-            a.text(
-                0.66,
-                0.42 - 0.055 * k,
-                fixation,
-                color=FIXATION_COLORS[fixation],
-                transform=a.transAxes,
-                ha="left",
-                va="top",
-                fontsize=7,
-            )
         report["display_limit" + tag] = dict(
             limit=list(SCATTER_LIMIT),
             units_past=int(out.sum()),
@@ -364,20 +354,8 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
         a.set_xlim(lo - 0.2, hi + 0.3)
         a.set_ylim(lo - 0.2, hi + 0.3)
         a.set_aspect("equal")
-        for j, d in enumerate(data):
-            mouse_group = d["group"][d["exc"]]
-            for fixation in FIXATION_GROUPS:
-                k = mouse_group == fixation
-                if k.any():
-                    median_marker(
-                        a,
-                        np.median(allp["in port"][j][k]),
-                        np.median(allp["after exit"][j][k]),
-                        mouse_marker(d["subject"], j),
-                        FIXATION_COLORS[fixation],
-                    )
-        a.set_xlabel("peak in port (÷ mean rate)")
-        a.set_ylabel("peak after exit (÷ mean rate)")
+        a.set_xlabel("peak in port (÷ mean)")
+        a.set_ylabel("peak after exit (÷ mean)")
         a.text(
             0,
             1.02,
@@ -386,17 +364,37 @@ def plot_population(data, report, name="exit_flash_population", tag=""):
             va="bottom",
             fontsize=7.5,
         )
+        # The peak increase of all units and the pooled median.
+        a = ax[2]
+        increase = [e - i for e, i in zip(allp["after exit"], allp["in port"])]
+        strip_limit = (-2.0, 4.0)
+        stats = unit_strip(a, 0, increase, limits=strip_limit)
+        a.set_xticks([0], [f"{units} units"])
+        a.set_xlim(-0.6, 0.6)
+        report["pooled_increase" + tag] = dict(
+            stats,
+            display_limit=list(strip_limit),
+            units_past=int(
+                sum(
+                    np.sum((v < strip_limit[0]) | (v > strip_limit[1]))
+                    for v in increase
+                )
+            ),
+        )
+        a.axhline(0, color="0.6", ls="--", lw=0.8)
+        a.set_ylabel("peak after exit − in port (÷ mean)")
         label_panels(ax, x=-0.18, y=1.04)
         fig.tight_layout()
         return save_figure(fig, OUT / name)
 
 
 def plot_by_gap(data, report):
-    """Median peak (IQR over units) by gap class, last in port against first after exit."""
+    """Median peak over units by gap class, last in port against first after exit:
+    a thin line for each mouse and the mean ± SEM of the mice."""
     with plt.rc_context(FIGURE_STYLE):
-        fig, ax = plt.subplots(1, 2, figsize=(9, 3.4), sharey=True)
-        for j, d in enumerate(data):
-            a = ax[j]
+        fig, a = plt.subplots(figsize=(5.2, 3.6))
+        medians = {"in port": [], "after exit": []}
+        for d in data:
             rows = []
             for g in GAPS:
                 p = peaks(d, d["byg"][g])
@@ -412,44 +410,159 @@ def plot_by_gap(data, report):
                     median_after_exit=float(np.median(p["after exit"])),
                     p=float(w.pvalue),
                 )
-            xs = np.arange(len(GAPS))
-            for k, c, dx in (("in port", PORT, -0.08), ("after exit", EXIT, 0.08)):
-                med = np.array([np.median(r[k]) for r in rows])
-                q = np.array([np.percentile(r[k], [25, 75]) for r in rows])
-                a.errorbar(
-                    xs + dx,
-                    med,
-                    yerr=[med - q[:, 0], q[:, 1] - med],
-                    fmt=mouse_marker(d["subject"], j) + "-",
-                    color=c,
-                    ms=5,
-                    capsize=2,
+            for k in medians:
+                medians[k].append([r[k] for r in rows])
+        xs = np.arange(len(GAPS))
+        for k, c in (("in port", PORT), ("after exit", EXIT)):
+            st = [
+                hierarchical_interval([mouse[g] for mouse in medians[k]])
+                for g in range(len(GAPS))
+            ]
+            m = np.array([v["median"] for v in st])
+            lo_hi = np.array([v["interval_95"] for v in st])
+            a.fill_between(xs, lo_hi[:, 0], lo_hi[:, 1], color=c, alpha=0.2, lw=0)
+            a.plot(xs, m, color=c, lw=2.4, marker="o", ms=4)
+            a.text(xs[-1] + 0.15, m[-1], NAMES[k], color=c, va="center", fontsize=7)
+            report.setdefault("pooled_by_gap", {})[k] = st
+        a.axhline(0, color="0.6", ls=":", lw=0.8)
+        a.set_xticks(xs, [f"{g}" for g in GAPS[:-1]] + [f"{GAPS[-1]}+"])
+        a.set_xlim(-0.3, len(GAPS) + 0.2)
+        a.set_xlabel("gap from the flash before (ms)")
+        a.set_ylabel("flash peak (÷ mean)")
+        a.text(
+            0,
+            1.02,
+            f"{sum(len(d['exc']) for d in data)} flash-excited units, {len(data)} mice"
+            " (pooled median, 95% hierarchical interval)",
+            transform=a.transAxes,
+            va="bottom",
+            fontsize=7,
+        )
+        fig.tight_layout()
+        return save_figure(fig, OUT / "exit_flash_by_gap")
+
+
+# Turn side: Okabe-Ito colors that no other concept of the deck uses.
+SIDES = {-1: ("left turn", "#56B4E9"), 1: ("right turn", "#E69F00")}
+
+
+def plot_side(data, report):
+    """First flash after the exit, split by the side of the turn (`--side`).
+
+    Per mouse, the mean rate of the flash-excited units around the first
+    flash after the exit for left and right turns; and per unit, the window
+    peak above the rate before the flash (each side its own baseline) for
+    right against left turns. Wilcoxon over units in each mouse. The left V1
+    is recorded, so the panel is in the right visual field: after a left turn
+    it is more lateral for the right eye (contralateral), after a right turn
+    more to the front (binocular field); no eye or head tracking.
+    """
+    with plt.rc_context(FIGURE_STYLE):
+        fig, ax = plt.subplots(1, len(data) + 1, figsize=(4.0 * (len(data) + 1), 3.8))
+        lim = [0.0, 0.0]
+        for j, d in enumerate(data):
+            a = ax[j]
+            times = d["ev"]["after exit"][0]
+            peaks_ = {}
+            for side, (name, color) in SIDES.items():
+                ev = times[d["side"] == side]
+                tr = np.array(
+                    [
+                        rates(d["spikes"][u], ev) / max(d["mean_rate"][u], 1e-9)
+                        for u in d["exc"]
+                    ]
                 )
-                a.text(
-                    xs[-1] + 0.15, med[-1], NAMES[k], color=c, va="center", fontsize=7
+                m, se = tr.mean(0), tr.std(0, ddof=1) / np.sqrt(len(tr))
+                a.plot(1000 * CENTERS, m, color=color)
+                a.fill_between(
+                    1000 * CENTERS, m - se, m + se, color=color, alpha=0.2, lw=0
                 )
-            a.axhline(0, color="0.6", ls=":", lw=0.8)
-            a.set_xticks(xs, [f"{g}" for g in GAPS[:-1]] + [f"{GAPS[-1]}+"])
-            a.set_xlim(-0.4, len(GAPS) - 0.1)
-            a.set_xlabel("gap from the flash before (ms)")
+                peaks_[side] = np.array(
+                    [window_peak(t, 1000 * CENTERS) - t[BASE].mean() for t in tr]
+                )
+                if j == 0:
+                    k = int(np.argmax(m))
+                    a.text(
+                        1000 * CENTERS[k] + 6,
+                        m[k] + (0.15 if side == 1 else -0.15),
+                        name,
+                        color=color,
+                        fontsize=8,
+                        va="center",
+                    )
+                report.setdefault(d["subject"] + "_side", {})[name] = {
+                    "trials": int(len(ev))
+                }
+            a.axvline(0, color="0.6", ls="--", lw=0.7)
+            a.set_xlabel("time from the first flash after the exit (ms)")
             a.text(
                 0,
                 1.02,
-                f"{d['subject']}: {len(d['exc'])} flash-excited units (median, IQR)",
+                f"{d['subject']}: {len(d['exc'])} units",
                 transform=a.transAxes,
                 va="bottom",
             )
             if j == 0:
-                a.set_ylabel("flash peak ÷ mean rate")
-        label_panels(ax, x=-0.15, y=1.04)
+                a.set_ylabel("firing rate (÷ mean)")
+            x, y = peaks_[-1], peaks_[1]
+            mk = mouse_marker(d["subject"], j)
+            ax[-1].scatter(x, y, marker=mk, s=22, color="0.3", alpha=POINT_ALPHA, lw=0)
+            median_marker(ax[-1], np.median(x), np.median(y), mk, "black")
+            lim = [min(lim[0], x.min(), y.min()), max(lim[1], x.max(), y.max())]
+            w = wilcoxon(y - x)
+            report[d["subject"] + "_side"].update(
+                units=int(len(x)),
+                right_larger=int(np.sum(y > x)),
+                median_left=float(np.median(x)),
+                median_right=float(np.median(y)),
+                p=float(w.pvalue),
+            )
+        for a in ax[1:-1]:
+            a.sharey(ax[0])
+        ax[0].autoscale()
+        s = ax[-1]
+        pad = 0.05 * (lim[1] - lim[0])
+        lo, hi = lim[0] - pad, lim[1] + pad
+        s.plot([lo, hi], [lo, hi], color="0.6", ls="--", lw=0.8)
+        s.set(xlim=(lo, hi), ylim=(lo, hi), aspect="equal")
+        s.set_xlabel("peak, left turn (÷ mean)", color=SIDES[-1][1])
+        s.set_ylabel("peak, right turn (÷ mean)", color=SIDES[1][1])
+        label_panels(ax, x=-0.18, y=1.04)
         fig.tight_layout()
-        return save_figure(fig, OUT / "exit_flash_by_gap")
+        return save_figure(fig, OUT / "exit_flash_side_psth")
 
 
 def main() -> None:
     excited = load_excited_units()
     data = [session(s, set(excited[s])) for s in SESSIONS]
     report = {}
+    if "--side" in sys.argv:
+        mice = [m for m in sys.argv[1:] if not m.startswith("--")] or [
+            "GRB006",
+            "GRB064",
+        ]
+        data = [d for d in data if d["subject"] in mice]
+        print(plot_side(data, report))
+        (OUT / "exit_flash_pairs_side.json").write_text(json.dumps(report, indent=1))
+        print(json.dumps(report, indent=1))
+        return
+    if "--first" in sys.argv:
+        global PORT_LABEL_MS
+        NAMES["in port"] = "first in port"
+        PORT_LABEL_MS = 105  # the first-flash curve rises until 70 ms
+        # The two-mouse layout of the population figure; mice as arguments.
+        mice = [m for m in sys.argv[1:] if m != "--first"] or ["GRB006", "GRB064"]
+        data = [d for d in data if d["subject"] in mice]
+        for d in data:
+            pairs = d["first_paired"]
+            d["ev"] = {
+                "in port": (pairs[:, 0], np.full(len(pairs), np.nan)),
+                "after exit": (pairs[:, 1], np.full(len(pairs), np.nan)),
+            }
+        print(plot_population(data, report, "exit_flash_population_first", "_first"))
+        (OUT / "exit_flash_pairs_first.json").write_text(json.dumps(report, indent=1))
+        print(json.dumps(report, indent=1))
+        return
     for plot in (plot_examples, plot_population, plot_by_gap):
         print(plot(data, report))
     # The fixation-suppressed flash-excited units only (Anne, 2026-11-12).
