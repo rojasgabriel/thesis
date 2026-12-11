@@ -313,6 +313,25 @@ CHOICE_LEFT = "choice_left"
 CHOICE_RIGHT = "choice_right"
 CHOICE_WINDOW_S = 1.05
 CHOICE_BASES = 8
+CHOICE_LOG_STRETCH_S = EXIT_LOG_STRETCH_S
+# Choice kernels from the beginning of the trial (2026-12-10, asked by Anne
+# Churchland: a signal that is different for left and right choices can start
+# when the stimulus comes on and continue through the center exit; with kernels
+# that start at the exit, a larger flash response after the exit cannot be told
+# from that signal). Two candidates, set in `lean.MODELS`:
+# - `CHOICE_EVENT` "first_flash": the impulse of each trial is at its first
+#   flash, not at its center exit, with one causal kernel to the response
+#   entry. The time from the first flash to the exit differs between trials
+#   (5th to 95th percentile 0.49 to 0.97 s over the four sessions), so this
+#   kernel cannot follow a change that is locked to the exit.
+# - `CHOICE_PRE_S` above 0: the impulse stays at the center exit, and the
+#   kernel also has `CHOICE_PRE_BASES` raised cosines with even spacing over
+#   that time before the exit (`WithPreEventBasis`); the part after the exit is
+#   that of M5. This kernel is not causal: it is the rate before the exit in
+#   the trials that end with that choice.
+CHOICE_EVENT = "exit"
+CHOICE_PRE_S = 0.0
+CHOICE_PRE_BASES = 0
 # The name of the lean model of `lean.MODELS` that this design is, else None
 # (the full design). `THESIS_GLM_MODEL` (a name of `lean.MODELS`) sets that model for a
 # whole run, also in the worker processes, which import this module again.
@@ -384,6 +403,35 @@ class StretchedCosineBasis(BasisFunction):
         centers = np.linspace(warped[0], warped[-1], self.n_funcs)
         phase = (warped[:, None] - centers[None, :]) * np.pi / (centers[1] - centers[0])
         return 0.5 * (1 + np.cos(np.clip(phase, -np.pi, np.pi))), times
+
+
+class WithPreEventBasis(BasisFunction):
+    """Raised cosines before the event, then the bases of a causal basis.
+
+    `n_pre` raised cosines with even spacing from `pre_s` before the event to
+    the event, 0 from the event on; then the columns of `post`, 0 before the
+    event. The two parts do not overlap, so the kernel can have a step at the
+    event.
+    """
+
+    def __init__(self, n_pre: int, pre_s: float, post: BasisFunction):
+        self.n_pre = n_pre
+        self.post = post
+        super().__init__(pre_s, post.post_s, post.binwidth_s)
+
+    def construct_basis(self):
+        self.post.set_binwidth(self.binwidth_s)
+        after = self.post.basis
+        times, _, _ = construct_timebins(self.pre_s, self.post_s, self.binwidth_s)
+        n_before = len(times) - len(after)
+        if n_before < 1 or not np.allclose(times[n_before:], self.post.basis_time):
+            raise ValueError("The bins from the event on must be those of `post`.")
+        basis = np.zeros((len(times), self.n_pre + after.shape[1]))
+        basis[:n_before, : self.n_pre] = _bumps(
+            1 - times[:n_before] / times[0], self.n_pre
+        )
+        basis[n_before:, self.n_pre :] = after
+        return basis, times
 
 
 def training_zscore(
@@ -604,6 +652,11 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
         WITHDRAWAL_WINDOW_S + BINWIDTH_S,
         binwidth_s,
     )
+    choice = StretchedCosineBasis(
+        CHOICE_BASES, CHOICE_WINDOW_S + BINWIDTH_S, binwidth_s, CHOICE_LOG_STRETCH_S
+    )
+    if CHOICE_PRE_S:
+        choice = WithPreEventBasis(CHOICE_PRE_BASES, CHOICE_PRE_S + BINWIDTH_S, choice)
     bases = {
         FLASH_COMMON: flash,
         **{name: flash for name in flash_class_names()},
@@ -628,15 +681,7 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
             PORT_ENTRY_LOG_STRETCH_S,
         ),
         # One basis object for both sides.
-        **dict.fromkeys(
-            (CHOICE_LEFT, CHOICE_RIGHT),
-            StretchedCosineBasis(
-                CHOICE_BASES,
-                CHOICE_WINDOW_S + BINWIDTH_S,
-                binwidth_s,
-                EXIT_LOG_STRETCH_S,
-            ),
-        ),
+        **dict.fromkeys((CHOICE_LEFT, CHOICE_RIGHT), choice),
     }
     if not PORT_ENTRY_KERNEL:
         del bases[PORT_ENTRY]
@@ -901,6 +946,16 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
     right = trials["response"].to_numpy() == 1
     if CHOICE_KERNELS and left.sum() + right.sum() != len(trials):
         raise ValueError("Each center exit must be in exactly one choice term.")
+    if CHOICE_EVENT not in ("exit", "first_flash"):
+        raise ValueError(f"Unknown choice event {CHOICE_EVENT!r}.")
+    choice_times, choice_event = (
+        (np.asarray(alignments, dtype=float), "first flash")
+        if CHOICE_EVENT == "first_flash"
+        else (exits, "center exit")
+    )
+    choice_span = f"from {CHOICE_PRE_S} s before it, " * bool(CHOICE_PRE_S) + (
+        f"0 after {CHOICE_WINDOW_S} s"
+    )
     specifications = [
         *(
             (name, flashes[mask], None, "sensory", coding)
@@ -967,17 +1022,17 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
         ),
         (
             CHOICE_LEFT,
-            exits[left],
+            choice_times[left],
             None,
             "task",
-            f"one kernel on the center exit of a left trial, 0 after {CHOICE_WINDOW_S} s",
+            f"one kernel on the {choice_event} of a left trial, {choice_span}",
         ),
         (
             CHOICE_RIGHT,
-            exits[right],
+            choice_times[right],
             None,
             "task",
-            f"one kernel on the center exit of a right trial, 0 after {CHOICE_WINDOW_S} s",
+            f"one kernel on the {choice_event} of a right trial, {choice_span}",
         ),
     ]
     specifications = [spec for spec in specifications if spec[0] in bases]

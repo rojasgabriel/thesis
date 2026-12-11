@@ -139,7 +139,9 @@ def build(settings: dict) -> dict:
                 basis,
                 terms,
                 COLORS[manifest[names.index(terms[0])]["group"]],
-                BASIS_EVENT.get(terms[0], "flash"),
+                "first flash"
+                if terms[0] == dmat.CHOICE_LEFT and dmat.CHOICE_EVENT == "first_flash"
+                else BASIS_EVENT.get(terms[0], "flash"),
             )
             for basis, terms in shared.values()
         ]
