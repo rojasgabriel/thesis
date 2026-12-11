@@ -1,11 +1,11 @@
-"""Compare the collinearity of the lean GLM designs with the current design.
+"""Compare the collinearity of the GLM designs with the previous design.
 
-Question: do the lean designs (`lean.py`: M0, M1, M2) remove the collinearity
-of the current design (`dmat.py`), where several flash terms sit on the same
-flashes and long task terms overlap? In a lean design each flash is in
+Question: do the designs (`models.py`: M0, M1, M2) remove the collinearity
+of the previous design (the defaults of `dmat.py`), where several flash terms sit on the same
+flashes and long task terms overlap? In these designs each flash is in
 exactly one flash term, and there are no task terms and no video.
 
-Comparison: the current design against M0, M1 and M2, in the same units and
+Comparison: the previous design against M0, M1 and M2, in the same units and
 on the same rows. The statistics are those of `collinearity.py` (see there
 for the definitions); this script makes no new computation.
 
@@ -17,28 +17,27 @@ for the definitions); this script makes no new computation.
 - Panels b, c: the first canonical correlation of each pair of terms (the
   largest correlation between a weighted sum of the columns of one term and
   a weighted sum of the columns of the other), the median over the pooled
-  units, for the current design and for M2. The flash terms of M2 are on
+  units, for the previous design and for M2. The flash terms of M2 are on
   separate flashes, but a kernel lasts 150 ms and the flashes of a train are
   some 40 ms apart, so these pairs are above 0.
 
-Units: the units of the all-units fit of the current design (`fit.py`), which
-the lean fits also select. Rows: the valid bins of all trials of that fit
-(the windows of the lean designs are links to those of the current design).
+Units: the units of the all-units fit of the previous design (`fit.py`), which
+the fits of `models.py` also select. Rows: the valid bins of all trials of that fit
+(the windows of these designs are links to those of the previous design).
 There is no baseline, event alignment, or exclusion beyond those of the fit.
 The sampling unit is the unit.
 
-Inputs: `results/glm_lean/<design>/<subject>_<session>/collinearity.npz`, from
-`collinearity.py` with `--out results/glm_lean/<design>` (for the current
-design `--root results/glm --out results/glm_lean/current`). Writes
-`figures/glm_lean/collinearity.svg` and `results/glm_lean/collinearity.json`.
+Inputs: `results/glm/models/<design>/<subject>_<session>/collinearity.npz`, from
+`collinearity.py` with `--out results/glm/models/<design>` (for the previous
+design `--root results/glm --out results/glm/models/current`). Writes
+`figures/glm/models/collinearity.svg` and `results/glm/models/collinearity.json`.
 
-    uv run python -m thesis.ephys.analyses.glm.lean_collinearity
+    uv run python -m thesis.ephys.analyses.glm.design_collinearity
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import matplotlib
 import numpy as np
@@ -50,6 +49,7 @@ from matplotlib.lines import Line2D
 from thesis.ephys.analyses.glm.collinearity import VIF_LIMITS
 from thesis.ephys.analyses.glm.collinearity_figure import TERMS
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
+from thesis.ephys.analyses.glm.models import OUT
 from thesis.plotting import (
     CONCEPT_COLORS,
     FIGURE_STYLE,
@@ -58,11 +58,11 @@ from thesis.plotting import (
     save_figure,
 )
 
-OUT = Path("results/glm_lean")
 VISUAL, HISTORY = CONCEPT_COLORS["visual"], CONCEPT_COLORS["history"]
 # Design: (name in the figure, {key in the npz: (label, color)}), in the order of the terms.
 DESIGNS = {
-    "current": ("current design", TERMS),
+    # "current" is the results key of 2026-11-30 for the previous design.
+    "current": ("previous design", TERMS),
     "M0": (
         "M0: one flash kernel",
         {"visual_flash": ("every flash", VISUAL), "history": TERMS["history"]},

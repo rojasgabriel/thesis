@@ -1,6 +1,6 @@
-"""Draw the learned flash kernels of a lean model, one axis per unit group.
+"""Draw the learned flash kernels of a model, one axis per unit group.
 
-Question: what response to a flash did each lean model (`lean.py`) learn, and
+Question: what response to a flash did each model (`models.py`) learn, and
 once a model has its own term for each flash category, how does the response
 differ between the first flash of a trial, a later flash in the port and a
 flash at or after the center exit?
@@ -56,8 +56,8 @@ what do a fixation term and the choice terms take up?):
   and the weights (`results.raw_contribution`) must equal its kernel placed at
   each flash of that term (`check_reconstruction`); the JSON gives the error.
 
-Writes figures/glm_lean/<model>/kernels.svg and
-results/glm_lean/<model>/kernels.json
+Writes figures/glm/models/<model>/kernels.svg and
+results/glm/models/<model>/kernels.json
 (for each unit group and kernel: the largest and smallest value and their
 times, the window peak of `peaks.window_peak`, the value at 0 and 150 ms and
 at the end of the kernel (`end_ms`); the
@@ -65,10 +65,10 @@ units of each mouse; for M4 to M6 also "task_kernels": for each unit group
 and task kernel the largest and smallest value and their times (s), the value
 at 0 and at the end of the kernel), and for M4 to M6 the task-kernel figures:
 
-    THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.lean_kernels
-    THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M2
+    THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.kernels
+    THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.kernels --compare M2
 
-    THESIS_GLM_MODEL=M5_500 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M5
+    THESIS_GLM_MODEL=M5_500 uv run python -m thesis.ephys.analyses.glm.kernels --compare M5
 
 (The other models the same way.)
 """
@@ -88,7 +88,7 @@ import matplotlib.pyplot as plt
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.fit import load_unit_records
-from thesis.ephys.analyses.glm.lean import MODELS
+from thesis.ephys.analyses.glm.models import MODELS, OUT
 from thesis.ephys.analyses.glm.peaks import (
     load_excited_units,
     load_suppressed_units,
@@ -105,7 +105,6 @@ from thesis.plotting import (
     unit_curves,
 )
 
-OUT = Path("results/glm_lean")
 # Unit group: panel title. Each panel holds the three kernels of its units.
 GROUPS = {
     "all": "all units",

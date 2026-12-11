@@ -27,7 +27,7 @@ It is copied five times, 10 s apart, so the session drift has a range; only
 the first copy is drawn.
 
 `--model current` is the design of `dmat.py` as it is; another name is a model
-of `lean.MODELS`. Writes `figures/glm_lean/<model>/design_schematic.svg`.
+of `models.MODELS`. Writes `figures/glm/models/<model>/design_schematic.svg`.
 
     uv run python -m thesis.ephys.analyses.glm.design_schematic --model M2
 """
@@ -47,9 +47,9 @@ import matplotlib.pyplot as plt
 
 from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.main_figure import REGRESSORS
+from thesis.ephys.analyses.glm.models import OUT
 from thesis.plotting import CONCEPT_COLORS, FIGURE_STYLE, label_panels, save_figure
 
-OUT = Path("results/glm_lean")
 SLOTS = np.array([0, 2, 3, 6, 8, 11, 13, 14, 17, 19, 22, 24])
 ENTRY_S, EXIT_S, RESPONSE_S = -0.06, 0.6, 1.3
 COLORS = {"sensory": CONCEPT_COLORS["visual"], "task": CONCEPT_COLORS["task"]}
@@ -63,7 +63,7 @@ BASIS_EVENT = {
 }
 
 
-# Names of the lean terms (`lean.py`), not in `REGRESSORS` yet.
+# Names of the terms of `models.py` , not in `REGRESSORS` yet.
 LEAN_LABELS = {
     "flash_first": "first flash",
     "flash_other": "all other flashes",
@@ -296,9 +296,9 @@ def main() -> None:
     if model == "current":
         settings = {}
     else:
-        from thesis.ephys.analyses.glm import lean
+        from thesis.ephys.analyses.glm import models
 
-        settings = lean.MODELS[model]
+        settings = models.MODELS[model]
     print(draw(model, settings))
 
 

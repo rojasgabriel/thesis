@@ -1,4 +1,4 @@
-"""Fourteen lean designs of the V1 GLM, from the simplest up.
+"""Fourteen designs of the V1 GLM, from the simplest up.
 
 Question: how much of the V1 spiking does the flash response alone predict,
 and does the response to a flash depend on its place in the trial (the first
@@ -94,13 +94,19 @@ model in the environment:
     THESIS_GLM_MODEL=M2 uv run glm prepare --subject GRB064 --session 20261008_143359
     THESIS_GLM_MODEL=M2 uv run glm fit --subject GRB064 --session 20261008_143359 --units all
 
-The artifacts go to results/glm_lean/<model>/<subject>_<session>/, with links
+The artifacts go to results/glm/models/<model>/<subject>_<session>/, with links
 to the windows and the video features of results/glm/<subject>_<session>/.
 This module imports nothing from `dmat`, because `dmat` reads it at import.
 """
 
+from pathlib import Path
+
+# The results of each model: OUT/<model>/<subject>_<session>/; its figures go
+# to the same place under figures/ (`plotting.figure_path`).
+OUT = Path("results/glm/models")
+
 # Every switch of the full design is set here, so that a later change of a
-# default in `dmat` does not add a term to a lean model.
+# default in `dmat` does not add a term to a model.
 _LEAN = {
     "VIDEO_COMPONENT_COUNTS": (),
     "FLASH_GAP_EDGES_S": (),

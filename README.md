@@ -10,10 +10,12 @@ they move freely, and Neuropixels probes record from V1 neurons.
 
 ## Models
 
-- **Encoding model of V1 neurons** (`src/thesis/ephys/analyses/glm/`): a
-  Poisson GLM that predicts each neuron's spikes from the flashes, the times
-  of the mouse's task actions, and movement measured from video. Changes to
-  the model are judged on held-out sessions. Run it with `uv run glm`.
+- **Encoding model of V1 units** (`src/thesis/ephys/analyses/glm/`): a
+  Poisson GLM that predicts each unit's spikes from the flashes, the center
+  entry, the left or right choice, and its own spike history. The designs are
+  in `glm/models.py` (M5 is the model); a change is judged by predicted
+  against observed responses (`glm/checks.py`). Run it with
+  `THESIS_GLM_MODEL=M5 uv run glm`.
 - **Choice strategy** (`src/thesis/behavior/glmhmm.py`): a GLM-HMM after
   Ashwood et al. 2022, built on `dynamax` (JAX), that finds when a mouse
   changes between choice strategies.
@@ -22,12 +24,6 @@ they move freely, and Neuropixels probes record from V1 neurons.
 
 ## Checks
 
-- `glm/synthetic_check.py`: runs the GLM pipeline on simulated spikes with
-  planted effects and checks that it recovers them. No database needed.
-- `glm/leak_test.py`: measures how much of an effect the GLM produces from
-  simulated data that has no such effect.
-- `glm/parameter_recovery.py`: tests whether a change of the model design makes
-  known kernels harder to recover.
 - `uv run python -m thesis.behavior.glmhmm --check`: fits a simulated
   3-state GLM-HMM and checks that the fit recovers it.
 - `tests/`: offline regression tests. `.github/workflows/checks.yml` runs them,

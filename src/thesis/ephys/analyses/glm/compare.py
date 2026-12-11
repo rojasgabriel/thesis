@@ -1,4 +1,4 @@
-"""Compare lean models that differ only in the length of their flash kernels.
+"""Compare models that differ only in the length of their flash kernels.
 
 Question (Alex Huk, 2026-12-05): with flash kernels longer than 150 ms, does
 the model learn a late suppression that gives the smaller response to a flash
@@ -7,23 +7,23 @@ after a short gap from the flash before (adaptation)?
 Comparison: m5 (flash kernels 0-150 ms) and m5 with longer flash kernels
 (default: 250, 350 and 500 ms with linear spacing, 500 ms with log spacing and
 12 or 16 bases), each against the recorded activity. No new fits and no new measure: the values
-are those of `lean_checks.py` (its saved unit values, `lean_checks_units.pkl`)
-and of `lean_kernels.py` (`load`). Observed black; each model in a shade of
+are those of `checks.py` (its saved unit values, `checks_units.pkl`)
+and of `kernels.py` (`load`). Observed black; each model in a shade of
 the model color, darker for a longer kernel; the log-spaced models dashed (16
 bases) or dotted (12 bases). The observed values are the same in all models (checked).
 
 - trial_psth: PSTH (10-ms bins) aligned to the first flash and to the center
   exit, all units and the flash-excited units: panels a and b of
-  `lean_checks.py`. Mean over units; no SEM band, so that the models can be
-  told apart (the SEM is in the `lean_checks` figure of each model).
+  `checks.py`. Mean over units; no SEM band, so that the models can be
+  told apart (the SEM is in the `checks` figure of each model).
 - flash_psth: the response to one flash (-40 to 120 ms, 10-ms bins) by the gap
   from the flash before (80, 160, ≥ 280 ms), for the later flashes in the port
   and the flashes at or after the center exit; flash-excited units; mean over
   units. These are the traces behind the peaks of flash_recovery.
 - flash_recovery: the flash peak by the gap from the flash before, in the port
-  (a) and after the exit (b): panels d and h of `lean_checks.py`, all models
+  (a) and after the exit (b): panels d and h of `checks.py`, all models
   on one axis. Flash-excited units; mean ± SEM over units. Peak and baseline:
-  `lean_checks.flash_peaks`.
+  `checks.flash_peaks`.
 - later_flash_kernel: the kernel of the later flashes in the port (Δ log
   firing rate) of the flash-excited units, mean ± SEM over units. The grey
   band is the part that only the longer kernels have (after 150 ms).
@@ -32,11 +32,11 @@ bases) or dotted (12 bases). The observed values are the same in all models (che
   The units of all mice are pooled. All models must be fit on the same units
   (checked).
 
-Writes figures/glm_lean/compare/<figure>.svg; run `lean_checks` of each model
+Writes figures/glm/models/compare/<figure>.svg; run `checks` of each model
 first:
 
-    uv run python -m thesis.ephys.analyses.glm.lean_compare
-    uv run python -m thesis.ephys.analyses.glm.lean_compare M5 M5_500_LOG16
+    uv run python -m thesis.ephys.analyses.glm.compare
+    uv run python -m thesis.ephys.analyses.glm.compare M5 M5_500_LOG16
 """
 
 from __future__ import annotations
@@ -52,16 +52,16 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
 
 from thesis.ephys.analyses.glm import dmat
-from thesis.ephys.analyses.glm.flash_recovery import CENTERS_S
-from thesis.ephys.analyses.glm.lean import MODELS
-from thesis.ephys.analyses.glm.lean_checks import (
+from thesis.ephys.analyses.glm.checks import (
     EVENTS,
     GAP_KEYS,
     OUT,
     PSTH_MS,
     by_mouse,
 )
-from thesis.ephys.analyses.glm.lean_kernels import M5_END_MS, load
+from thesis.ephys.analyses.glm.flash_recovery import CENTERS_S
+from thesis.ephys.analyses.glm.kernels import M5_END_MS, load
+from thesis.ephys.analyses.glm.models import MODELS
 from thesis.plotting import (
     FIGURE_STYLE,
     MODEL_COLOR,
@@ -156,9 +156,7 @@ def main() -> None:
     models = args.models
     if len(models) < 2:
         raise SystemExit("Give two models or more.")
-    data = [
-        pickle.loads((OUT / m / "lean_checks_units.pkl").read_bytes()) for m in models
-    ]
+    data = [pickle.loads((OUT / m / "checks_units.pkl").read_bytes()) for m in models]
     ids = [[[u["id"] for u in d["units"]] for d in m] for m in data]
     if any(i != ids[0] for i in ids):
         raise ValueError(f"{models} were not fit on the same units.")
