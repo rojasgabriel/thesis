@@ -957,28 +957,30 @@ def plot_neural(d):
         t = np.array(d["times"][key])
         for f in folds:
             held, fitted = np.array(comps[f]["psth_sets"][key], float)
-            axis.plot(t, fitted, color=OBSERVED_COLOR, lw=0.7, alpha=0.7)
-            axis.plot(t, held, color=HELD_COLOR, lw=0.7, alpha=0.7)
+            axis.plot(t, held, color=HELD_COLOR, lw=0.6, alpha=0.6)
+        for f in folds:  # the fit trials on top: they overlap
+            fitted = np.array(comps[f]["psth_sets"][key], float)[1]
+            axis.plot(t, fitted, color=OBSERVED_COLOR, lw=0.8)
         axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
         axis.set(
             xlabel=f"time from {key} (s)", ylabel="firing rate ÷ mean (mean over units)"
         )
         axis.text(
-            0.03,
-            0.97,
+            0.0,
+            1.02,
             "fit trials",
             color=OBSERVED_COLOR,
             transform=axis.transAxes,
-            va="top",
+            va="bottom",
             fontsize=7,
         )
         axis.text(
-            0.03,
-            0.90,
-            "held-out trials",
+            0.35,
+            1.02,
+            "held-out trials (each fold)",
             color=HELD_COLOR,
             transform=axis.transAxes,
-            va="top",
+            va="bottom",
             fontsize=7,
         )
     # c to g: unit scatters, all folds.
@@ -993,12 +995,13 @@ def plot_neural(d):
         out = sum(comps[f]["units"][m]["units_outside_own_95"] for f in folds)
         tot = sum(comps[f]["units"][m]["units"] for f in folds)
         axis.text(
-            0.03,
-            0.97,
+            1.0,
+            1.02,
             f"r = {np.min(rs):.2f} to {np.max(rs):.2f}\nmean diff. {np.mean(md):+.3f}\n"
             f"{100 * out / tot:.0f}% outside own 95%",
             transform=axis.transAxes,
-            va="top",
+            ha="right",
+            va="bottom",
             fontsize=6.5,
         )
     # h: drift.
