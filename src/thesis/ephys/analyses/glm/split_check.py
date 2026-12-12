@@ -39,10 +39,6 @@ of its fit bins must be those of the saved fit); the 60/20/20 labels are read
 from the saved windows and checked against the seed rule.
 
 Behavior (sampling unit: the fold; one value per trial set):
-- psychometric fit: the cumulative Gaussian with lapses of `fit_psychometric`
-  (Chipmunk) on the flash rate - 12 Hz, at least `MIN_RATES` flash rates in
-  the set (a set with fewer, or a failed fit, has no value; the counts are in
-  the JSON); bias and slope on the stimulus-strength axis ((flash rate - 12) / 8);
 - fraction correct (rewarded, non-12-Hz trials), fraction of right choices,
   fraction of rewarded trials (all trials);
 - flash rate and IFI distributions: KS statistic between the two sets
@@ -126,7 +122,7 @@ from thesis.ephys.analyses.glm.flash_recovery import (
 from thesis.ephys.analyses.glm.models import OUT
 from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.ephys.analyses.glm.residual_timing import SPAN
-from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ, stimulus_strength
+from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ
 from thesis.plotting import (
     FIGURE_STYLE,
     OBSERVED_COLOR,
@@ -141,7 +137,6 @@ SEED = 20261211
 # Fewest flashes for a response of a set: lower than `flash_recovery.MIN_FLASHES`
 # (15), so that the first flash of a test fold of 13 trials (GRB068) counts.
 MIN_SET_FLASHES = 10
-MIN_RATES = 4  # flash rates in a set for a psychometric fit (GRB061 has 4)
 FANO_S = (-0.5, 0.5)  # fixed window around the first flash
 PSTH_MS = 10
 MIN_COVERAGE = 0.25
@@ -155,8 +150,6 @@ FLASHES = (
     "post-exit flash, IFI ≥ 200 ms",
 )
 BEHAVIOR = (
-    "psychometric bias",
-    "psychometric slope",
     "fraction correct",
     "fraction right",
     "fraction rewarded",
@@ -223,36 +216,10 @@ def check_folds(prepared, records, units, valid, n, bins) -> None:
             assert np.isclose(y[part["fit"]].mean(), fold["fit_mean_count"], rtol=1e-9)
 
 
-def psychometric(rate_hz, right):
-    """Bias and slope (stimulus-strength units) of the fit_psychometric fit, or NaN."""
-    from fit_psychometric import fit_psychometric
-
-    if len(np.unique(rate_hz)) < MIN_RATES:
-        return np.nan, np.nan, None
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        try:
-            result = fit_psychometric(
-                rate_hz - CATEGORY_BOUNDARY_HZ,
-                right,
-                min_required_stim_values=MIN_RATES,
-            )
-        except Exception:  # noqa: BLE001
-            return np.nan, np.nan, None
-    params = result["fit_params"]
-    if params is None:
-        return np.nan, np.nan, None
-    alpha, beta = float(params[0]), float(params[1])
-    return alpha / 8.0, beta * 8.0, [float(p) for p in params]
-
-
 def behavior_values(b: dict, held: np.ndarray, fitted: np.ndarray) -> dict:
     """Held-out minus fit of each behavior measure for one split."""
     out = {}
     sets = (held, fitted)
-    psy = [psychometric(b["rate"][s], b["right"][s]) for s in sets]
-    out["psychometric bias"] = psy[0][0] - psy[1][0]
-    out["psychometric slope"] = psy[0][1] - psy[1][1]
     clear = b["rate"] != CATEGORY_BOUNDARY_HZ
     out["fraction correct"] = np.subtract(
         *[b["rewarded"][s & clear].mean() for s in sets]
@@ -266,7 +233,7 @@ def behavior_values(b: dict, held: np.ndarray, fitted: np.ndarray) -> dict:
     for key in ("pre-stimulus delay", "first flash to exit", "exit to response"):
         out[key] = np.subtract(*[np.median(b[key][s]) for s in sets])
     out["trial number"] = np.subtract(*[b["trial number"][s].mean() for s in sets])
-    return out, psy
+    return out
 
 
 def unit_pieces(y, valid, prepared, flash_rows, offsets, spans, fano_bins, fano_ok):
@@ -451,15 +418,11 @@ def session(model: str, name: str) -> dict:
     }
 
     # Behavior.
-    behavior, psy_params, failed = {}, {}, {}
     ref_behavior = {}
     for key, (H, F) in references.items():
         rows = [behavior_values(b, h, f) for h, f in zip(H, F, strict=True)]
-        ref_behavior[key] = {m: np.array([r[0][m] for r in rows]) for m in BEHAVIOR}
-        failed[key] = int(sum(r[1][0][2] is None or r[1][1][2] is None for r in rows))
-    for c, (h, f) in comps.items():
-        behavior[c], psy = behavior_values(b, h, f)
-        psy_params[c] = {"held-out": psy[0][2], "fit": psy[1][2]}
+        ref_behavior[key] = {m: np.array([r[m] for r in rows]) for m in BEHAVIOR}
+    behavior = {c: behavior_values(b, h, f) for c, (h, f) in comps.items()}
 
     # Neural: per unit, the measures of every comparison and random split.
     comp_names = list(comps)
@@ -591,7 +554,6 @@ def session(model: str, name: str) -> dict:
             "fit_trials": int(comps[c][1].sum()),
             "measures": entry,
             "units": units_out,
-            "psychometric": psy_params[c],
             "held_out_flashes": {
                 k: int(np.isin(v[:, 0] // bins, np.flatnonzero(held_mask)).sum())
                 for k, v in {**flash_rows, **slot_rows}.items()
@@ -613,9 +575,6 @@ def session(model: str, name: str) -> dict:
         "unit_ids": unit_ids,
         "mean_firing_rate_hz": scales,
         "fano_trials_left_out": int(n - fano_ok.sum()),
-        "random_split_failed_psychometric_fits": {
-            f"pool {len(k[0])} trials, held-out {k[1]}": v for k, v in failed.items()
-        },
         "comparisons": results,
         "drift": {
             "units": drift,
@@ -781,53 +740,11 @@ def percentile_panel(axis, d, measures):
 
 
 def plot_behavior(d):
-    from fit_psychometric import cumulative_gaussian
-
-    comps = d["comparisons"]
-    folds = [c for c in comps if c.startswith("fold")]
     fig = plt.figure(figsize=(9.5, 7.2), layout="constrained")
     grid = fig.add_gridspec(2, 3, height_ratios=(1, 1.25))
-    a, bx, c = (fig.add_subplot(grid[0, i]) for i in range(3))
+    bx, c = fig.add_subplot(grid[0, 0]), fig.add_subplot(grid[0, 1])
     e = fig.add_subplot(grid[1, :2])
-    hz = np.linspace(-9, 9, 200)
-    for f in folds:
-        for which, color in (("fit", OBSERVED_COLOR), ("held-out", HELD_COLOR)):
-            params = comps[f]["psychometric"][which]
-            if params is not None:
-                a.plot(
-                    stimulus_strength(hz + CATEGORY_BOUNDARY_HZ),
-                    cumulative_gaussian(*params, hz),
-                    color=color,
-                    lw=0.8,
-                    alpha=0.8,
-                )
-    a.set(
-        xlabel="stimulus strength",
-        ylabel="fraction of right choices",
-        ylim=(0, 1),
-        xlim=(-1.15, 1.15),
-        xticks=(-1, 0, 1),
-    )
-    failed = sum(comps[f]["psychometric"]["held-out"] is None for f in folds)
-    a.text(
-        0.03,
-        0.97,
-        "fit trials",
-        color=OBSERVED_COLOR,
-        transform=a.transAxes,
-        va="top",
-        fontsize=7,
-    )
-    a.text(
-        0.03,
-        0.89,
-        "held-out trials" + (f"\n({failed} folds: no fit)" if failed else ""),
-        color=HELD_COLOR,
-        transform=a.transAxes,
-        va="top",
-        fontsize=7,
-    )
-    # b: time from the first flash to the exit, c: trial numbers of each held-out set.
+    # a: time from the first flash to the exit, b: trial numbers of each held-out set.
     rate = np.array(d["behavior_trials"]["rate"])
     trial_number = np.array(d["behavior_trials"]["trial_number"])
     hold = np.sort(np.array(d["behavior_trials"]["first_flash_to_exit"]))
@@ -902,7 +819,7 @@ def plot_behavior(d):
     c.invert_yaxis()
     c.set_ylabel("held-out trials")
     percentile_panel(e, d, BEHAVIOR)
-    label_panels([a, bx, c, e], x=-0.12)
+    label_panels([bx, c, e], x=-0.12)
     return fig
 
 
