@@ -1,6 +1,6 @@
-"""Draw the learned flash kernels of a lean model, one axis per unit group.
+"""Draw the learned flash kernels of a model, one axis per unit group.
 
-Question: what response to a flash did each lean model (`lean.py`) learn, and
+Question: what response to a flash did each model (`models.py`) learn, and
 once a model has its own term for each flash category, how does the response
 differ between the first flash of a trial, a later flash in the port and a
 flash at or after the center exit?
@@ -26,7 +26,9 @@ what do a fixation term and the choice terms take up?):
 - M5, M6: the left-choice and the right-choice kernels (`dmat.CHOICE_LEFT`,
   `dmat.CHOICE_RIGHT`), one impulse at the center exit in the term of the
   response side; aligned to the center exit, on the same axes. Figure
-  choice_kernels.svg.
+  choice_kernels.svg. M5_CHOICE_FLASH: the impulse is at the first flash, so
+  the kernels are aligned to it, with the band of the center exit.
+  M5_CHOICE_PRE: aligned to the center exit, from 0.9 s before it.
 - The time range of each kernel is that of the saved design manifest
   (`kernel_range_s`). Same unit groups, panels and statistics as the flash
   kernels; the y axis is free (shared by the three panels).
@@ -54,8 +56,8 @@ what do a fixation term and the choice terms take up?):
   and the weights (`results.raw_contribution`) must equal its kernel placed at
   each flash of that term (`check_reconstruction`); the JSON gives the error.
 
-Writes figures/glm_lean/<model>/kernels.svg and
-results/glm_lean/<model>/kernels.json
+Writes figures/glm/models/<model>/kernels.svg and
+results/glm/models/<model>/kernels.json
 (for each unit group and kernel: the largest and smallest value and their
 times, the window peak of `peaks.window_peak`, the value at 0 and 150 ms and
 at the end of the kernel (`end_ms`); the
@@ -63,10 +65,10 @@ units of each mouse; for M4 to M6 also "task_kernels": for each unit group
 and task kernel the largest and smallest value and their times (s), the value
 at 0 and at the end of the kernel), and for M4 to M6 the task-kernel figures:
 
-    THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.lean_kernels
-    THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M2
+    THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.kernels
+    THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.kernels --compare M2
 
-    THESIS_GLM_MODEL=M5_500 uv run python -m thesis.ephys.analyses.glm.lean_kernels --compare M5
+    THESIS_GLM_MODEL=M5_500 uv run python -m thesis.ephys.analyses.glm.kernels --compare M5
 
 (The other models the same way.)
 """
@@ -86,7 +88,7 @@ import matplotlib.pyplot as plt
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.fit import load_unit_records
-from thesis.ephys.analyses.glm.lean import MODELS
+from thesis.ephys.analyses.glm.models import MODELS, OUT
 from thesis.ephys.analyses.glm.peaks import (
     load_excited_units,
     load_suppressed_units,
@@ -103,7 +105,6 @@ from thesis.plotting import (
     unit_curves,
 )
 
-OUT = Path("results/glm_lean")
 # Unit group: panel title. Each panel holds the three kernels of its units.
 GROUPS = {
     "all": "all units",
@@ -186,6 +187,7 @@ MODEL_TERMS["M6"] = {
 # M5 with longer flash kernels: the labels of M2, stacked at the right end,
 # above the kernels (near 0 there), under the mouse count. Set again by eye
 # once the fits exist.
+MODEL_TERMS |= dict.fromkeys(("M5_CHOICE_FLASH", "M5_CHOICE_PRE"), MODEL_TERMS["M2"])
 for _model in ("M5_250", "M5_350", "M5_500", "M5_500_LOG12", "M5_500_LOG16"):
     MODEL_TERMS[_model] = {
         term: (label, color, (END, y, "right"))
@@ -232,8 +234,11 @@ def check_reconstruction(root: Path, metadata: dict, record: dict, kernels) -> d
         (dmat.FLASH_COMMON, np.ones(len(flashes), bool), None)
     ]
     events = [(name, flashes[mask]) for name, mask, _ in classes]
-    # The task impulses of M4 to M6: center entry; center exit by the side.
+    # The task impulses of M4 to M6: center entry; center exit by the side
+    # (M5_CHOICE_FLASH: the first flash by the side).
     exits = trials["center_exit_s"].to_numpy(float)
+    if dmat.CHOICE_EVENT == "first_flash":
+        exits = np.asarray(alignments, float)
     response = trials["response"].to_numpy()
     task_events = {
         PORT_ENTRY: trials["center_entry_s"].to_numpy(float),
@@ -245,9 +250,11 @@ def check_reconstruction(root: Path, metadata: dict, record: dict, kernels) -> d
         columns = [i for i, c in enumerate(names) if c.startswith(f"{name}_basis")]
         got = raw_contribution(design, record["coefficients"], metadata, columns)
         got = got.reshape(len(alignments), len(centers))
-        kernel = kernels[name][1]
+        lags_ms, kernel = kernels[name]
         expected = np.zeros_like(got)
         # Every event of the term, also those of the trials before and after.
+        # A kernel with a part before its event starts at its first lag.
+        times = times + lags_ms[0] / 1000
         start = np.round((times[None] - alignments[:, None] - centers[0]) / step)
         for row, at in zip(
             *np.nonzero((start > -len(kernel)) & (start < len(centers)))
@@ -266,7 +273,7 @@ def load(model: str, terms) -> dict:
     curves = {g: {term: [] for term in terms} for g in GROUPS}
     counts = {g: {} for g in GROUPS}
     units_of = {}
-    lags, ranges, check, fixation, travel = {}, {}, {}, [], []
+    lags, ranges, check, fixation, travel, to_exit = {}, {}, {}, [], [], []
     with dmat.switched(MODELS[model]):
         for session in SESSIONS:
             root = OUT / model / session
@@ -284,9 +291,9 @@ def load(model: str, terms) -> dict:
                 )
             }
             units_of[session] = sorted(final)
-            trials = dmat._load_selected_trials(
-                dmat._load_windows(root / "stimulus_windows_me.npz")
-            )
+            prepared = dmat._load_windows(root / "stimulus_windows_me.npz")
+            trials = dmat._load_selected_trials(prepared)
+            to_exit.append(trials["center_exit_s"] - prepared["alignments"])
             fixation.append(trials["center_exit_s"] - trials["center_entry_s"])
             travel.append(trials["response_port_entry_s"] - trials["center_exit_s"])
             ones = np.ones(dmat.HISTORY_COLUMNS)  # the history kernel is not used
@@ -322,6 +329,10 @@ def load(model: str, terms) -> dict:
         "center_exit_s": np.percentile(np.concatenate(fixation), [5, 50, 95]).tolist(),
         # the same of side port entry - center exit
         "side_entry_s": np.percentile(np.concatenate(travel), [5, 50, 95]).tolist(),
+        # the same of center exit - first flash
+        "exit_from_flash_s": np.percentile(
+            np.concatenate(to_exit), [5, 50, 95]
+        ).tolist(),
     }
 
 
@@ -357,6 +368,8 @@ def plot_task(name, event, terms, loaded, report) -> None:
             key, what = (
                 ("center_exit_s", "center exit")
                 if PORT_ENTRY in terms
+                else ("exit_from_flash_s", "center exit")
+                if event == "first flash"
                 else ("side_entry_s", "side port entry")
             )
             low, leave, high = loaded[key]
@@ -487,6 +500,11 @@ def main() -> None:
         (OUT / dmat.MODEL / SESSIONS[0] / "common_design_me.json").read_text()
     )
     present = {item["name"] for item in first["task_manifest"]}
+    if dmat.CHOICE_EVENT == "first_flash":
+        TASK_FIGURES["choice_kernels"] = (
+            "first flash",
+            TASK_FIGURES["choice_kernels"][1],
+        )
     task = {
         name: (event, {t: v for t, v in task_terms.items() if t in present})
         for name, (event, task_terms) in TASK_FIGURES.items()

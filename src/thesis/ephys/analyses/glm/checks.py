@@ -1,6 +1,6 @@
-"""Compare the held-out prediction of one lean GLM with the recorded activity.
+"""Compare the held-out prediction of one GLM model with the recorded activity.
 
-Question: where is a lean model (`lean.MODELS`) systematically off?
+Question: where is a model (`models.MODELS`) systematically off?
 Anne and Alex (2026-11-30): judge a model by its predicted activity against
 the data, not by D² or bits per spike, and add a term only where the model is
 off. Anne's test of spike history: the response to a flash is smaller after a
@@ -76,10 +76,10 @@ measure, and each comparison is paired by unit.
   (mice, then units; `plotting.hierarchical_interval`). D² and bits per
   spike are in the JSON as a report only.
 
-Writes results/glm_lean/<model>/lean_checks.json and
-figures/glm_lean/<model>/lean_checks.svg:
+Writes results/glm/models/<model>/checks.json and
+figures/glm/models/<model>/checks.svg:
 
-    THESIS_GLM_MODEL=M0 uv run python -m thesis.ephys.analyses.glm.lean_checks
+    THESIS_GLM_MODEL=M0 uv run python -m thesis.ephys.analyses.glm.checks
 """
 
 from __future__ import annotations
@@ -106,6 +106,7 @@ from thesis.ephys.analyses.glm.flash_recovery import (
     MIN_FLASHES,
     flash_windows,
 )
+from thesis.ephys.analyses.glm.models import OUT
 from thesis.ephys.analyses.glm.peaks import load_excited_units, window_peak
 from thesis.ephys.analyses.glm.residual_timing import SPAN, realign
 from thesis.ephys.trials import CATEGORY_BOUNDARY_HZ
@@ -120,7 +121,6 @@ from thesis.plotting import (
     unit_curves,
 )
 
-OUT = Path("results/glm_lean")
 EVENTS = ("first flash", "center exit")
 PSTH_MS, RESIDUAL_MS = 10, 20
 EXIT_MARGIN_S = 0.2  # residual from the first flash: bins this far before the exit
@@ -795,21 +795,21 @@ def main() -> None:
     args = parser.parse_args()
     model = dmat.MODEL
     if model is None:
-        raise SystemExit("Set THESIS_GLM_MODEL to a model of lean.MODELS.")
-    cache = OUT / model / "lean_checks_units.pkl"
+        raise SystemExit("Set THESIS_GLM_MODEL to a model of models.MODELS.")
+    cache = OUT / model / "checks_units.pkl"
     if args.replot:
         data = pickle.loads(cache.read_bytes())
     else:
         data = [session(model, name) for name in args.sessions]
         cache.write_bytes(pickle.dumps(data))
     stats = report(model, data)
-    output = OUT / model / "lean_checks.json"
+    output = OUT / model / "checks.json"
     output.write_text(json.dumps(stats, indent=1, ensure_ascii=False))
     figure = plot(model, data, stats)
     if args.png:
         args.png.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(args.png, dpi=150, bbox_inches="tight")
-    print(save_figure(figure, OUT / model / "lean_checks"))
+    print(save_figure(figure, OUT / model / "checks"))
     print(json.dumps(stats, indent=1, ensure_ascii=False))
 
 

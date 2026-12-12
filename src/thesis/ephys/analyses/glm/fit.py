@@ -77,7 +77,7 @@ from thesis.ephys.units import fetch_unit_table
 EXCLUDED_UNITS = {
     ("GRB006", "20240821_121447"): {
         212: "unstable out-of-fold spike-history extrapolation",
-        # Excluded 2026-12-05: a spike in the mean model curve of the lean
+        # Excluded 2026-12-05: a spike in the mean model curve of the
         # models, 0.32 s before the center entry.
         191: "spike-history runaway in the predicted rate",
     },
@@ -827,7 +827,7 @@ def fit_models(
     selected_video_components = max(
         VIDEO_COMPONENT_COUNTS,
         key=lambda count: mean_validation_deviance[str(count)],
-        default=0,  # a design with no video (`lean.py`)
+        default=0,  # a design with no video (`models.py`)
     )
     summary = {
         "unit_set": unit_set,

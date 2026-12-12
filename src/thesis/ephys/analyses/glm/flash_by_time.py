@@ -61,7 +61,7 @@ the gap is fixed. A panel shows only the groups with `MIN_FLASHES` flashes in
 a session; the number of units of each group is in the JSON.
 
 The script writes `flash_by_time.svg` and `flash_by_time_gaps.svg`
-(figures/glm_lean) and `flash_by_time.json` (results/glm_lean).
+(figures/glm/models) and `flash_by_time.json` (results/glm/models).
 
     uv run python -m thesis.ephys.analyses.glm.flash_by_time --bin-ms 200
 """
@@ -85,6 +85,7 @@ from thesis.ephys.analyses.glm.fit import build_unit_counts
 from thesis.ephys.analyses.glm.flash_by_gap import PERIODS, SMOOTH_MS, flashes_by_period
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE, CENTERS_S, MIN_FLASHES
+from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
 from thesis.ephys.analyses.glm.peaks import (
     LAGS_MS,
     load_excited_units,
@@ -582,11 +583,11 @@ def draw_gaps(sessions: list[dict], bin_ms: int, n_bins: int, output: Path):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, default=Path("results/glm_lean"))
+    parser.add_argument("--out", type=Path, default=MODELS_OUT)
     parser.add_argument("--bin-ms", type=int, default=200)
     args = parser.parse_args()
     if args.out.resolve() == Path("results/glm").resolve():
-        raise ValueError("Write under results/glm_lean, not results/glm.")
+        raise ValueError("Write under results/glm/models, not results/glm.")
     sessions = [session_groups(s, args.bin_ms) for s in SESSIONS]
     n_bins = max(
         int(k.split("|")[1]) + 1

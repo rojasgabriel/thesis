@@ -1,4 +1,4 @@
-"""Twelve lean designs of the V1 GLM, from the simplest up.
+"""Fourteen designs of the V1 GLM, from the simplest up.
 
 Question: how much of the V1 spiking does the flash response alone predict,
 and does the response to a flash depend on its place in the trial (the first
@@ -10,7 +10,7 @@ change at the exit? The rule of this rebuild (2026-11-30, Alex Huk): no
 interaction terms, no long or held (square-wave) task regressors, each event in
 exactly one term of its family; finite event kernels are allowed.
 
-Comparison: twelve models, each with an intercept, the flash kernels and the
+Comparison: fourteen models, each with an intercept, the flash kernels and the
 strictly past spike history of the unit, and no motion energy and no session
 drift. M0 to M3 have no task terms:
 
@@ -56,6 +56,30 @@ broadens over time; which spacing works better is an empirical question.
 M5_500_LOGxx against M5_500 is the effect of the spacing at the same kernel
 length.
 
+M5_CHOICE_FLASH, M5_CHOICE_PRE (2026-12-10, asked by Anne Churchland): M5
+with choice kernels that start at the beginning of the trial. Question: when
+a signal that differs between left and right choices can start before the
+center exit, is the flash kernel after the exit still larger than the flash
+kernel in the port? Each against M5 is the effect of the start of the choice
+kernels; all other terms are those of M5.
+
+- M5_CHOICE_FLASH: the impulse of each choice kernel is at the first flash of
+  the trial (`dmat.CHOICE_EVENT`), not at the center exit: 12 raised cosines,
+  even in log(t + 0.2 s), over 1.75 s (peaks at 0, 0.05, 0.10, 0.17, 0.26,
+  0.36, 0.49, 0.65, 0.85, 1.09, 1.39, 1.75 s). The window is the largest 95th
+  percentile of the time from the first flash to the response entry over the
+  sessions other than GRB061, rounded to 50 ms (GRB006 1.62, GRB064 1.76,
+  GRB068 1.53 s; GRB061 2.26 s), the rule of `dmat.CHOICE_WINDOW_S`. The log
+  spacing makes the last cosines wide, so that each has data in every session
+  (6 of 135 trials of GRB068 last 1.6 s or more). No term of this model is
+  locked to the center exit.
+- M5_CHOICE_PRE: the impulse stays at the center exit and the kernel of M5
+  after it is the same; 7 more raised cosines with even spacing (150 ms) are
+  on the 0.9 s before the exit (`dmat.CHOICE_PRE_S`; largest 95th percentile
+  of the time from the first flash to the exit over the sessions other than
+  GRB061: GRB006 0.71, GRB064 0.90, GRB068 0.88 s; GRB061 0.97 s). In a trial
+  with a shorter time, this part starts before the first flash.
+
 The flash kernels of M0 to M6 have the basis of the flash kernel of the full
 design (8 raised cosines over 150 ms). Unit selection, trial selection and exclusions, the
 alignment to the first flash, the window, the constant-rate baseline, the
@@ -70,13 +94,19 @@ model in the environment:
     THESIS_GLM_MODEL=M2 uv run glm prepare --subject GRB064 --session 20261008_143359
     THESIS_GLM_MODEL=M2 uv run glm fit --subject GRB064 --session 20261008_143359 --units all
 
-The artifacts go to results/glm_lean/<model>/<subject>_<session>/, with links
+The artifacts go to results/glm/models/<model>/<subject>_<session>/, with links
 to the windows and the video features of results/glm/<subject>_<session>/.
 This module imports nothing from `dmat`, because `dmat` reads it at import.
 """
 
+from pathlib import Path
+
+# The results of each model: OUT/<model>/<subject>_<session>/; its figures go
+# to the same place under figures/ (`plotting.figure_path`).
+OUT = Path("results/glm/models")
+
 # Every switch of the full design is set here, so that a later change of a
-# default in `dmat` does not add a term to a lean model.
+# default in `dmat` does not add a term to a model.
 _LEAN = {
     "VIDEO_COMPONENT_COUNTS": (),
     "FLASH_GAP_EDGES_S": (),
@@ -95,6 +125,12 @@ _LEAN = {
     "TURN_DIRECTION_TERM": False,
     "PORT_ENTRY_KERNEL": False,
     "CHOICE_KERNELS": False,
+    "CHOICE_EVENT": "exit",
+    "CHOICE_WINDOW_S": 1.05,
+    "CHOICE_BASES": 8,
+    "CHOICE_LOG_STRETCH_S": 0.025,
+    "CHOICE_PRE_S": 0.0,
+    "CHOICE_PRE_BASES": 0,
     "FLASH_WINDOW_S": 0.15,
     "FLASH_BASES": 8,
     "FLASH_LOG_STRETCH_S": None,
@@ -122,3 +158,17 @@ for _bases in (12, 16):
         "FLASH_BASES": _bases,
         "FLASH_LOG_STRETCH_S": 0.05,
     }
+MODELS["M5_CHOICE_FLASH"] = {
+    **MODELS["M5"],
+    "MODEL": "M5_CHOICE_FLASH",
+    "CHOICE_EVENT": "first_flash",
+    "CHOICE_WINDOW_S": 1.75,
+    "CHOICE_BASES": 12,
+    "CHOICE_LOG_STRETCH_S": 0.2,
+}
+MODELS["M5_CHOICE_PRE"] = {
+    **MODELS["M5"],
+    "MODEL": "M5_CHOICE_PRE",
+    "CHOICE_PRE_S": 0.9,
+    "CHOICE_PRE_BASES": 7,
+}

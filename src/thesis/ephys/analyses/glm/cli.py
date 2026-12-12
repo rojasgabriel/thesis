@@ -25,6 +25,7 @@ from thesis.ephys.analyses.glm.dmat import (
     write_stimulus_windows,
 )
 from thesis.ephys.analyses.glm.fit import crossvalidate, fit_models, refit_final
+from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
 
 PIPELINE = """\
 pipeline
@@ -34,8 +35,8 @@ pipeline
 
 Artifacts go to results/glm/<subject>_<session>/. Restart checkpoints stay in
 the fit directory's checkpoints/ folder; figures stay in that fit directory.
-With THESIS_GLM_MODEL set to a model of `lean.py` the artifacts go to
-results/glm_lean/<model>/<subject>_<session>/, with links to the windows and
+With THESIS_GLM_MODEL set to a model of `models.py` the artifacts go to
+results/glm/models/<model>/<subject>_<session>/, with links to the windows and
 video of results/glm. Use --units sample for a 20-unit smoke run. The example unit is unit 197 if it
 was fit, else the unit whose flash kernel explains the most deviance per second.
 """
@@ -184,14 +185,15 @@ def main() -> None:
         )
     args = parser.parse_args()
     name = f"{args.subject}_{args.session}"
-    lean = Path("results/glm_lean") / str(dmat.MODEL) / name
+    model_root = MODELS_OUT / str(dmat.MODEL) / name
     model = PoissonGLM(
         subject=args.subject,
         session=args.session,
-        root=args.root or (Path("results/glm") / name if dmat.MODEL is None else lean),
+        root=args.root
+        or (Path("results/glm") / name if dmat.MODEL is None else model_root),
     )
     if dmat.MODEL is not None:
-        # A lean model (`THESIS_GLM_MODEL`, `lean.py`) builds only its design:
+        # A model of `models.py` (`THESIS_GLM_MODEL`, `models.py`) builds only its design:
         # it links the windows and the video of the full model.
         model.root.mkdir(parents=True, exist_ok=True)
         for link in (model.windows, model.video):
