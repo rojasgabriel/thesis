@@ -38,7 +38,11 @@ Split and sampling unit: whole trials are split randomly 60/20/20. The
 motion-energy PC count is fixed at 10; the training and validation rows also
 score the model without motion energy. Held-out performance is the mean
 D² over ten whole-trial cross-validation folds. In each fold, the L2 penalty is
-chosen on a random 25% of the remaining trials. A fold with no test spikes for
+chosen on a random 25% of the remaining trials. With THESIS_GLM_FOLDS=block the
+ten folds are blocks of adjacent trials (a harder test: no fold shares the time
+in the session of its fit trials); the cross-validation and the refit then go
+to `<fit dir>/block_folds/`, and the model selection of the random-fold fit
+(which does not use the folds) is reused, not run again. A fold with no test spikes for
 a unit is skipped. A unit with fewer than two scored folds stops the run. The
 sampling unit is the unit. Population results are the median and IQR over units
 of each unit's fold mean.
@@ -131,6 +135,8 @@ _SHARED: dict = {}
 CV_FOLDS = 10
 CV_SEED = 20260913
 CV_INNER_FRACTION = 0.25
+# "block": contiguous folds of adjacent trials instead of random ones (module doc).
+BLOCK_FOLDS = os.environ.get("THESIS_GLM_FOLDS", "random") == "block"
 MAX_ITER = 500
 
 
@@ -553,6 +559,8 @@ def trial_folds(n_trials: int, n_folds: int, seed: int) -> np.ndarray:
     if n_trials < n_folds:
         raise ValueError("Fewer trials than folds.")
     order = np.random.default_rng(seed).permutation(n_trials)
+    if BLOCK_FOLDS:
+        order = np.arange(n_trials)
     folds = np.empty(n_trials, dtype=np.int8)
     for index, block in enumerate(np.array_split(order, n_folds)):
         folds[block] = index
@@ -690,6 +698,7 @@ def crossvalidate(
     correlated. The motion-energy PC count is fixed beforehand by `fit`, so
     only each unit's penalty is chosen inside a fold.
     """
+    output_dir = output_dir / "block_folds" if BLOCK_FOLDS else output_dir
     prepared = _load_windows(windows)
     with design.with_suffix(".json").open() as handle:
         design_metadata = json.load(handle)
@@ -728,6 +737,7 @@ def crossvalidate(
     summary = {
         "folds": CV_FOLDS,
         "fold_seed": CV_SEED,
+        **({"fold_rule": "block"} if BLOCK_FOLDS else {}),
         "inner_fraction": CV_INNER_FRACTION,
         "unit_set": unit_set,
         "units": len(records),
@@ -782,6 +792,9 @@ def fit_models(
     score the test trials. Cross-validation (`crossvalidate`) gives the
     held-out scores.
     """
+    if BLOCK_FOLDS:  # the selection does not use the folds
+        print("Block folds: the model selection of the random-fold fit is reused.")
+        return
     prepared = _load_windows(windows)
     common = np.load(design, mmap_mode="r", allow_pickle=False)
     with design.with_suffix(".json").open() as handle:
@@ -867,6 +880,7 @@ def refit_final(
     folds chose, so cross-validation must finish first. Its held-out score
     comes from cross-validation, not from a second, weaker split.
     """
+    output_dir = output_dir / "block_folds" if BLOCK_FOLDS else output_dir
     prepared = _load_windows(windows)
     with design.with_suffix(".json").open() as handle:
         design_metadata = json.load(handle)
