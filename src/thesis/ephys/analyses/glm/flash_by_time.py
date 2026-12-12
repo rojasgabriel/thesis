@@ -17,8 +17,8 @@ then units).
   `dmat.flash_events`). The first flash of a trial is its own group, the
   reference; its window (`flash_by_gap.LAGS_MS`) must end before the center
   exit. Every other flash is selected and given a period as in
-  `flash_by_gap.flashes_by_period`: "in port" when its window ends before the
-  center exit; "after exit" when it and the flash before are at or after the
+  `flash_by_gap.flashes_by_period`: in-port when its window ends before the
+  center exit; post-exit when it and the flash before are at or after the
   center exit and its window ends before the response entry. The first flash
   after the exit (flash before in the port) and flashes whose window holds the
   exit are not used. As in `flash_recovery.py`, the window from -40 to 120 ms
@@ -41,24 +41,22 @@ then units).
 - Response (as `flash_recovery.py`): the trial-mean rate in 10-ms bins,
   divided by the mean rate of the unit over all valid bins; the window peak
   (`peaks.window_peak`: the mean within 20 ms of the largest bin from 30 to
-  120 ms) minus the mean of the same group from -40 to 0 ms. Flash-suppressed
-  units get the dip (the same window around the lowest bin), in the JSON only.
-- Units: the flash-excited units of `flash_excited_units.json`
-  (`peaks.load_excited_units`), and the flash-suppressed units of
-  `flash_suppressed_units.json` for the dip.
+  120 ms) minus the mean of the same group from -40 to 0 ms.
+- Units: all fitted units of each session (`all_fit_me` checkpoints) with a
+  mean firing rate of `in_port_vs_exit.MIN_RATE_HZ` or more. No split by
+  response class (Anne, 2026-12-10).
 - Event alignment: the flash; the time bins are from the first flash.
 
-Panels: a, the flash-aligned rate by time bin, in port (all gaps); b, the
-same after exit; c, the window peak of each unit against the time bin, both
+Panels: a, the flash-aligned rate by time bin, in-port (all gaps); b, the
+same post-exit; c, the window peak of each unit against the time bin, both
 periods; d and e, the pooled median at a 40-ms, 80-ms and 80+ ms gap, in port
-and after exit. In c, d and e the first flash is the reference at time 0. The
+and post-exit. In c, d and e the first flash is the reference at time 0. The
 PSTH panels (a, b and the second figure) do not show the first-flash trace
 (Anne, 2026-12-11); its statistics stay in the JSON.
 
 Second figure, `flash_by_time_gaps.svg`: the flash-aligned rate of a and b,
 one column for each gap from the flash before (40, 80, 120-160, 200 ms or
-more), one row for each period, for the flash-excited units (a) and the
-flash-suppressed units (b). It shows if a change through the train stays when
+more), one row for each period (a, in-port; b, post-exit). It shows if a change through the train stays when
 the gap is fixed. A panel shows only the groups with `MIN_FLASHES` flashes in
 a session; the number of units of each group is in the JSON.
 
@@ -83,17 +81,13 @@ from matplotlib.colors import to_rgb
 from scipy.ndimage import gaussian_filter1d
 
 from thesis.ephys.analyses.glm import dmat, flash_by_gap
-from thesis.ephys.analyses.glm.fit import build_unit_counts
+from thesis.ephys.analyses.glm.fit import build_unit_counts, load_unit_records
 from thesis.ephys.analyses.glm.flash_by_gap import PERIODS, SMOOTH_MS, flashes_by_period
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE, CENTERS_S, MIN_FLASHES
+from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ
 from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
-from thesis.ephys.analyses.glm.peaks import (
-    LAGS_MS,
-    load_excited_units,
-    load_suppressed_units,
-    window_peak,
-)
+from thesis.ephys.analyses.glm.peaks import LAGS_MS, window_peak
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
     FIGURE_STYLE,
@@ -117,20 +111,20 @@ GAPS = {
     "120-160": (3, 4),
     "200+": (5, np.inf),
 }
-# Rows of the second figure, and its two unit classes.
+# Columns of the second figure.
 TRACE_GAPS = {
     "40": "40 ms",
     "80": "80 ms",
     "120-160": "120-160 ms",
     "200+": "200 ms or more",
 }
-KINDS = {"excited": "flash-excited", "suppressed": "flash-suppressed"}
+NAMES = {"in port": "in-port", "after exit": "post-exit"}  # shown names
 FIRST = "first"
 CENTERS_MS = 1000 * CENTERS_S
-# Gap labels of panels d and e (flash peak units): the smallest distance
+# Gap labels of panels d and e (flash peak units, ÷ mean): the smallest distance
 # between two labels, and between a label and the dashed line at 0.
-LABEL_GAP = 0.17
-LABEL_CLEAR = 0.08
+LABEL_GAP = 0.07
+LABEL_CLEAR = 0.04
 
 
 def key(period: str, bin_index: int, gap: str) -> str:
@@ -138,7 +132,7 @@ def key(period: str, bin_index: int, gap: str) -> str:
 
 
 def session_groups(session: str, bin_ms: int) -> dict:
-    """Return the peak, dip and trace of each unit in each group of one session."""
+    """Return the peak and trace of each unit in each group of one session."""
     root = Path("results/glm") / session
     subject, stamp = session.split("_", 1)
     prepared = dmat._load_windows(root / "stimulus_windows_me.npz")
@@ -187,27 +181,23 @@ def session_groups(session: str, bin_ms: int) -> dict:
     gap_ms = 1000 * dmat.FLASH_SLOT_S * slots
     table_units = fetch_unit_table(subject, stamp, 1, 0, include_metrics=False)
     table_units = table_units.set_index("unit_id")
-    out = {}
-    for kind, units, sign in (
-        ("excited", load_excited_units()[session], 1),
-        ("suppressed", load_suppressed_units().get(session, []), -1),
-    ):
-        values, traces = [], []
-        for unit_id in sorted(units):
-            spikes = np.asarray(table_units.loc[unit_id, "spike_times_s"], dtype=float)
-            unit_counts = build_unit_counts(alignments, spikes)
-            scale = (unit_counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)
-            windows = unit_counts[flat] / dmat.BINWIDTH_S / scale
-            row, trace_row = {}, {}
-            for k, mask in used.items():
-                trace = windows[mask].mean(0)
-                binned = trace.reshape(-1, 10).mean(-1)
-                peak = sign * window_peak(sign * binned, CENTERS_MS)
-                row[k] = float(peak - binned[BASELINE].mean())
-                trace_row[k] = trace
-            values.append(row)
-            traces.append(trace_row)
-        out[kind] = {"values": values, "traces": traces}
+    fitted = load_unit_records(root / "all_fit_me/checkpoints", "unit_*_final.json")
+    values, traces = [], []
+    for unit_id in sorted(int(r["unit_id"]) for r in fitted):
+        spikes = np.asarray(table_units.loc[unit_id, "spike_times_s"], dtype=float)
+        unit_counts = build_unit_counts(alignments, spikes)
+        scale = (unit_counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)
+        if scale < MIN_RATE_HZ:
+            continue
+        windows = unit_counts[flat] / dmat.BINWIDTH_S / scale
+        row, trace_row = {}, {}
+        for k, mask in used.items():
+            trace = windows[mask].mean(0)
+            binned = trace.reshape(-1, 10).mean(-1)
+            row[k] = float(window_peak(binned, CENTERS_MS) - binned[BASELINE].mean())
+            trace_row[k] = trace
+        values.append(row)
+        traces.append(trace_row)
     return {
         "subject": subject,
         "counts": counts,
@@ -215,7 +205,7 @@ def session_groups(session: str, bin_ms: int) -> dict:
         "median_gap_ms": {
             k: float(np.median(gap_ms[m])) for k, m in used.items() if k != FIRST
         },
-        **out,
+        "units": {"values": values, "traces": traces},
     }
 
 
@@ -328,7 +318,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
 
         # a, b: the mean rate (÷ mean) ± SEM over units, by time bin.
         for axis, name in zip(trace_axes, PERIODS, strict=True):
-            drawn = plot_traces(axis, sessions, "excited", name, "all", n_bins)
+            drawn = plot_traces(axis, sessions, "units", name, "all", n_bins)
             for line, (b, color, units) in enumerate(drawn):
                 axis.text(
                     1.02,
@@ -341,7 +331,9 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                     fontsize=6,
                 )
             axis.set_xlabel("time from the flash (ms)")
-            axis.set_title(f"{name}, all gaps", fontsize=8, color=PERIOD_COLORS[name])
+            axis.set_title(
+                f"{NAMES[name]}, all gaps", fontsize=8, color=PERIOD_COLORS[name]
+            )
         trace_axes[0].set_ylabel("firing rate (÷ mean)")
 
         # c: the peak of each unit by time bin, both periods.
@@ -363,7 +355,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
             )
             axis.axhline(0, color=OBSERVED_COLOR, ls="--", lw=0.6)
         rng = np.random.default_rng(0)
-        firsts, _ = pooled(sessions, "excited", lambda r: r.get(FIRST, np.nan))
+        firsts, _ = pooled(sessions, "units", lambda r: r.get(FIRST, np.nan))
         values = np.concatenate(firsts)
         strip.scatter(
             rng.uniform(-width / 2, width / 2, len(values)),
@@ -380,7 +372,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
             for b in range(n_bins):
                 k = key(name, b, "all")
                 groups, mice_in = pooled(
-                    sessions, "excited", lambda r, k=k: r.get(k, np.nan)
+                    sessions, "units", lambda r, k=k: r.get(k, np.nan)
                 )
                 if not groups:
                     continue
@@ -426,7 +418,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
             strip.text(
                 0.99,
                 0.97 - 0.08 * p,
-                name,
+                NAMES[name],
                 color=color,
                 transform=strip.transAxes,
                 ha="right",
@@ -435,7 +427,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
         strip.text(
             0,
             1.02,
-            f"{sum(len(g) for g in firsts)} flash-excited units, {mice} mice;"
+            f"{sum(len(g) for g in firsts)} units, {mice} mice;"
             " open markers: the median of each mouse",
             transform=strip.transAxes,
             va="bottom",
@@ -495,7 +487,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                     color=color,
                     fontsize=6,
                 )
-            axis.set_title(f"{name}, by gap", fontsize=8, color=color)
+            axis.set_title(f"{NAMES[name]}, by gap", fontsize=8, color=color)
             axis.set_ylabel("flash peak (÷ mean)")
         for axis in [strip, *gap_axes]:
             axis.set_xlim(-0.5 * bin_ms, (n_bins + 0.4) * bin_ms)
@@ -506,78 +498,54 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
         print(save_figure(figure, output))
 
 
-def draw_gap_block(figure, sessions, kind: str, n_bins: int, labels, legend=True):
-    """Draw one unit class: a row for each period, a column for each gap.
-
-    Returns the top left axis. `figure` is a figure or a subfigure.
-    """
-    axes = figure.subplots(2, len(TRACE_GAPS), sharex=True, squeeze=False)
-    figure.subplots_adjust(
-        left=0.11, right=0.84, top=0.8, bottom=0.17, hspace=0.2, wspace=0.12
-    )
-    for r, name in enumerate(PERIODS):
-        shown = set()  # time bins with a trace in this row
-        for c, (gap, text) in enumerate(TRACE_GAPS.items()):
-            axis = axes[r][c]
-            if (r, c) != (0, 0):
-                axis.sharey(axes[0][0])
-            drawn = plot_traces(axis, sessions, kind, name, gap, n_bins)
-            shown.update(b for b, _, _ in drawn)
-            if not drawn:
-                axis.text(
-                    0.97,
-                    0.95,
-                    f"under {MIN_FLASHES} flashes",
-                    transform=axis.transAxes,
-                    ha="right",
-                    va="top",
-                    fontsize=6,
-                    color=REFERENCE_COLOR,
-                )
-            axis.tick_params(labelleft=c == 0)
-            if r == 0:
-                axis.set_title(text, fontsize=8)
-        axes[r][0].set_ylabel(name, color=PERIOD_COLORS[name])
-        if not legend:
-            continue
-        # The time of the flash from the first flash, right of its row.
-        lines = [("time in the train:", OBSERVED_COLOR)] + [
-            (labels[b], bin_color(name, b, n_bins)) for b in sorted(shown)
-        ]
-        for line, (text, color) in enumerate(lines):
-            axes[r][-1].text(
-                1.08,
-                1.0 - 0.12 * line,
-                text,
-                color=color,
-                transform=axes[r][-1].transAxes,
-                ha="left",
-                va="top",
-                fontsize=6,
-            )
-    units = sum(len(data[kind]["values"]) for data in sessions)
-    figure.suptitle(
-        f"{KINDS[kind]} units ({units} units, {len(sessions)} mice),"
-        " by the gap from the flash before",
-        fontsize=8,
-    )
-    figure.supylabel("firing rate (÷ mean)", fontsize=8)
-    figure.supxlabel("time from the flash (ms)", fontsize=8)
-    return axes[0][0]
-
-
 def draw_gaps(sessions: list[dict], bin_ms: int, n_bins: int, output: Path):
-    """Draw the flash-aligned rate by time bin, gap and period, for each unit class."""
+    """Draw the flash-aligned rate: a row for each period, a column for each gap."""
     labels = [f"{b * bin_ms}-{(b + 1) * bin_ms} ms" for b in range(n_bins)]
     with plt.rc_context(FIGURE_STYLE):
-        figure = plt.figure(figsize=(7.4, 6.6))
-        firsts = [
-            draw_gap_block(
-                sub, sessions, kind, n_bins, labels, legend=kind == "excited"
-            )
-            for sub, kind in zip(figure.subfigures(2, 1), KINDS, strict=True)
-        ]
-        label_panels(firsts, x=-0.5, y=1.2)
+        figure, axes = plt.subplots(
+            2, len(TRACE_GAPS), figsize=(7.4, 3.6), sharex=True, sharey=True
+        )
+        figure.subplots_adjust(
+            left=0.11, right=0.84, top=0.88, bottom=0.15, hspace=0.25, wspace=0.12
+        )
+        for r, name in enumerate(PERIODS):
+            shown = set()  # time bins with a trace in this row
+            for c, (gap, text) in enumerate(TRACE_GAPS.items()):
+                axis = axes[r][c]
+                drawn = plot_traces(axis, sessions, "units", name, gap, n_bins)
+                shown.update(b for b, _, _ in drawn)
+                if not drawn:
+                    axis.text(
+                        0.97,
+                        0.95,
+                        f"under {MIN_FLASHES} flashes",
+                        transform=axis.transAxes,
+                        ha="right",
+                        va="top",
+                        fontsize=6,
+                        color=REFERENCE_COLOR,
+                    )
+                if r == 0:
+                    axis.set_title(text, fontsize=8)
+            axes[r][0].set_ylabel(NAMES[name], color=PERIOD_COLORS[name])
+            # The time of the flash from the first flash, right of its row.
+            lines = [("time in the train:", OBSERVED_COLOR)] + [
+                (labels[b], bin_color(name, b, n_bins)) for b in sorted(shown)
+            ]
+            for line, (text, color) in enumerate(lines):
+                axes[r][-1].text(
+                    1.08,
+                    1.0 - 0.12 * line,
+                    text,
+                    color=color,
+                    transform=axes[r][-1].transAxes,
+                    ha="left",
+                    va="top",
+                    fontsize=6,
+                )
+        figure.supylabel("firing rate (÷ mean)", fontsize=8)
+        figure.supxlabel("time from the flash (ms)", fontsize=8)
+        label_panels(axes[:, 0], x=-0.3, y=1.12)
         print(save_figure(figure, output))
 
 
@@ -608,18 +576,14 @@ def main() -> None:
         "median_gap_ms": {
             s: d["median_gap_ms"] for s, d in zip(SESSIONS, sessions, strict=True)
         },
-        "units": {
-            kind: {d["subject"]: len(d[kind]["values"]) for d in sessions}
-            for kind in ("excited", "suppressed")
-        },
-        "excited (peak)": statistics(sessions, "excited", n_bins),
-        "suppressed (dip)": statistics(sessions, "suppressed", n_bins),
+        "units": {d["subject"]: len(d["units"]["values"]) for d in sessions},
+        "peak": statistics(sessions, "units", n_bins),
     }
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "flash_by_time.json").write_text(json.dumps(report, indent=1))
     draw(
         sessions,
-        report["excited (peak)"],
+        report["peak"],
         args.bin_ms,
         n_bins,
         args.out / "flash_by_time",
