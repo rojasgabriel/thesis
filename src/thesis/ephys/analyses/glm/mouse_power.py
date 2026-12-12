@@ -22,6 +22,11 @@ mouse means (the same test when the mice have equal unit counts) and the
 likelihood-ratio test of the mouse term (do the mice differ from each other?).
 Sampling unit: the mouse.
 
+General effect ("all"): for each unit, the mean of its values over the IFI
+groups (each group the same weight), then the same mixed model. This is one
+test, so it needs no correction for the five tests of the IFI groups; use it as
+the main test and the IFI groups to show how the effect changes with IFI.
+
 Power simulation, `REPS` made-up experiments for each condition, two-sided
 test at `ALPHA`:
 
@@ -39,14 +44,16 @@ test at `ALPHA`:
   the test is on today's and the new mice together. It starts at one mouse
   more than today. It does not go to 1 with more mice: in a part of the draws
   the true mean is near 0.
-- d: the power of b at `UNITS_AT_MICE` mice against the units for each mouse.
+- d: the power of c at `UNITS_AT_MICE` mice (today's and new ones) against the
+  units for each new mouse; today's mice keep their real units.
 
 Limits: the SD between mice is an estimate from 4 mice; c shows how much this
 matters. A new mouse is assumed to be like today's mice (same mean, same
 spread, one session). The unit residuals of all mice are pooled.
 
-Panels: a, the mean ± SEM of each mouse (marker = mouse) and the mixed-model
-mean with its 95% interval, each IFI group; b, c, d as above.
+Panels: top row the general effect, bottom row the IFI groups. a, d: the mean
+± SEM of each mouse (marker = mouse) and the mixed-model mean with its 95%
+interval; b, e: case c; c, f: case d. Case b is in the JSON only.
 
 Writes results/glm/models/<model>/mouse_power.json and
 figures/glm/models/<model>/mouse_power.svg; run `checks` first:
@@ -68,6 +75,7 @@ import matplotlib.pyplot as plt
 from scipy import optimize, stats
 
 from thesis.ephys.analyses.glm.checks import OUT
+from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ, PANELS, response
 from thesis.ephys.analyses.glm.mouse_count import differences
 from thesis.plotting import (
     FIGURE_STYLE,
@@ -172,22 +180,21 @@ def power(groups: list[np.ndarray], fit: dict, seed: int) -> dict:
         m: significant(made_up_mice(rng, mean, sd_mouse, residuals, m, n_units))
         for m in MICE
     }
-    by_units = {
-        u: significant(made_up_mice(rng, mean, sd_mouse, residuals, UNITS_AT_MICE, u))
-        for u in UNITS
-    }
     # c: today's mice stay; the mean and the SD between mice are uncertain.
     today = np.array(fit["mouse_means"])
     k = len(today)
     variance = today.var(ddof=1) * (k - 1) / rng.chisquare(k - 1, REPS)
     mean_draw = today.mean() + np.sqrt(variance / k) * rng.standard_normal(REPS)
     sd_draw = np.sqrt(np.maximum(variance - fit["sd_between_units"] ** 2 / n_units, 0))
-    kept = {}
-    for m in (m for m in MICE if m > k):
+
+    def kept_power(n_mice: int, units: int) -> float:
         added = made_up_mice(
-            rng, mean_draw[:, None], sd_draw[:, None], residuals, m - k, n_units
+            rng, mean_draw[:, None], sd_draw[:, None], residuals, n_mice - k, units
         )
-        kept[m] = significant(np.concatenate([np.tile(today, (REPS, 1)), added], 1))
+        return significant(np.concatenate([np.tile(today, (REPS, 1)), added], 1))
+
+    kept = {m: kept_power(m, n_units) for m in MICE if m > k}
+    by_units = {u: kept_power(UNITS_AT_MICE, u) for u in UNITS}
     return {
         "units_for_each_mouse": n_units,
         "new_experiment": new,
@@ -196,6 +203,23 @@ def power(groups: list[np.ndarray], fit: dict, seed: int) -> dict:
         "fewest_mice_new_experiment": fewest(new),
         "fewest_mice_todays_mice_kept": fewest(kept),
     }
+
+
+def general(data) -> list[np.ndarray]:
+    """Return, for each mouse, the mean over the IFI groups of each unit's
+    post-exit minus in-port value (units with a value in at least one group)."""
+    out = []
+    for d in data:
+        rows = np.array(
+            [
+                [response(u, k[1], 0, k[0]) - response(u, k[0], 0, k[0])
+                 for k in PANELS.values()]
+                for u in d["units"]
+                if u["mean_rate_hz"] >= MIN_RATE_HZ
+            ]
+        )  # fmt: skip
+        out.append(np.nanmean(rows[np.isfinite(rows).any(1)], 1))
+    return out
 
 
 def main() -> None:
@@ -212,7 +236,8 @@ def main() -> None:
         "repeats": REPS,
         "panels": {},
     }
-    for k, (panel, groups) in enumerate(differences(data).items()):
+    groups_by_panel = differences(data) | {"all": general(data)}
+    for k, (panel, groups) in enumerate(groups_by_panel.items()):
         fit = mixed_model(groups)
         result = {
             "units": dict(zip(mice, map(len, groups), strict=True)),
@@ -237,74 +262,79 @@ def main() -> None:
 
 
 def plot(report: dict, model: str) -> None:
-    panels, mice = list(report["panels"]), report["mice"]
+    ifis = [p for p in report["panels"] if p != "all"]
     # One gray for each IFI group: light for the shortest IFI, black for the longest.
-    grays = [*(str(g) for g in np.linspace(0.78, 0.35, len(panels) - 1)), "0"]
+    grays = [*(str(g) for g in np.linspace(0.78, 0.35, len(ifis) - 1)), "0"]
     with plt.rc_context(FIGURE_STYLE):
-        figure, axes = plt.subplots(2, 2, figsize=(7.4, 5.4), layout="constrained")
-        (a, b), (c, d) = axes
-        offsets = np.linspace(-0.3, 0.12, len(mice))
-        for x, panel in enumerate(panels):
-            fit = report["panels"][panel]["mixed_model"]
-            for j, mouse in enumerate(mice):
-                a.errorbar(
-                    x + offsets[j], fit["mouse_means"][j], fit["mouse_sems"][j],
-                    marker=mouse_marker(mouse, j), ms=5, mfc="white", mew=1,
-                    color=OBSERVED_COLOR, lw=0.8,
-                )  # fmt: skip
-            low, high = fit["interval_95"]
-            a.plot([x + 0.3] * 2, [low, high], color=OBSERVED_COLOR, lw=1.4)
-            a.plot(x + 0.3, fit["mean"], "D", ms=5.5, color=OBSERVED_COLOR)
-            a.text(
-                x, 1.01, f"{fit['p']:.3f}", transform=a.get_xaxis_transform(),
-                ha="center", va="bottom", fontsize=6,
-            )  # fmt: skip
-        a.text(
-            -0.02, 1.01, "p =", transform=a.transAxes, ha="right", va="bottom",
-            fontsize=6,
-        )  # fmt: skip
-        a.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-        a.set_xticks(range(len(panels)), [p.removesuffix(" ms") for p in panels])
-        a.set_xlabel(
-            "IFI (ms)\nopen: each mouse (mean ± SEM)\n"
-            "filled: mixed model (mean, 95% interval)"
+        figure, axes = plt.subplots(
+            2, 3, figsize=(9.6, 5.6), layout="constrained", width_ratios=(1.5, 1, 1)
         )
-        a.set_ylabel("post-exit − in-port flash response\n(firing rate ÷ mean)")
-
-        for gray, panel in zip(grays, panels, strict=True):
-            result = report["panels"][panel]
-            for axis, key in (
-                (b, "new_experiment"),
-                (c, "todays_mice_kept"),
-                (d, f"by_units_at_{UNITS_AT_MICE}_mice"),
-            ):
-                x = [int(v) for v in result[key]]
-                axis.plot(x, list(result[key].values()), "o-", color=gray, ms=3, lw=1.2)
-        for row, (gray, panel) in enumerate(
-            zip(["0.3", *grays], ["IFI", *panels], strict=True)
-        ):
-            b.text(
-                1.03, 1.0 - 0.09 * row, panel, color=gray, transform=b.transAxes,
-                ha="left", va="top", fontsize=7,
+        axes[1, 0].sharey(axes[0, 0])
+        for row, panels, colors in ((axes[0], ["all"], ["0"]), (axes[1], ifis, grays)):
+            plot_row(report, row, panels, colors)
+        axes[0, 0].set_xticks([0], ["all IFIs"])
+        axes[0, 0].set_xlim(-0.8, 1.0)
+        axes[0, 0].set_xlabel(
+            "open: each mouse (mean ± SEM)\nfilled: mixed model (mean, 95% interval)"
+        )
+        axes[1, 0].set_xticks(range(len(ifis)), [p.removesuffix(" ms") for p in ifis])
+        axes[1, 0].set_xlabel("IFI (ms)")
+        for k, (gray, panel) in enumerate(zip(["0.3", *grays], ["IFI", *ifis])):
+            axes[1, 2].text(
+                1.03, 1.0 - 0.09 * k, panel, color=gray, ha="left", va="top",
+                transform=axes[1, 2].transAxes, fontsize=7,
             )  # fmt: skip
-        for axis, title in (
-            (b, "new experiment,\ntoday's estimates exact"),
-            (c, f"today's {len(mice)} mice kept,\nestimates uncertain"),
-            (d, f"new experiment, {UNITS_AT_MICE} mice"),
-        ):
-            axis.axhline(report["power"], color=REFERENCE_COLOR, ls="--", lw=0.8)
-            axis.set_ylim(0, 1.03)
-            axis.set_ylabel(f"power (p < {report['alpha']})")
-            axis.set_title(title, fontsize=7.5)
-        for axis in (b, c):
-            axis.set_xticks(MICE)
-            axis.set_xlabel("number of mice")
-        d.set_xscale("log")
-        d.set_xticks(UNITS, [str(u) for u in UNITS])
-        d.minorticks_off()
-        d.set_xlabel("units for each mouse")
         label_panels(axes.ravel(), x=-0.22, y=1.08)
         print(save_figure(figure, OUT / model / "mouse_power"))
+
+
+def plot_row(report: dict, axes, panels: list[str], colors: list[str]) -> None:
+    """One row: the effect of each mouse and of the mixed model, then the power
+    against the number of mice and against the units for each new mouse."""
+    a, b, c = axes
+    mice = report["mice"]
+    offsets = np.linspace(-0.3, 0.12, len(mice))
+    for x, panel in enumerate(panels):
+        fit = report["panels"][panel]["mixed_model"]
+        for j, mouse in enumerate(mice):
+            a.errorbar(
+                x + offsets[j], fit["mouse_means"][j], fit["mouse_sems"][j],
+                marker=mouse_marker(mouse, j), ms=5, mfc="white", mew=1,
+                color=OBSERVED_COLOR, lw=0.8,
+            )  # fmt: skip
+        low, high = fit["interval_95"]
+        a.plot([x + 0.3] * 2, [low, high], color=OBSERVED_COLOR, lw=1.4)
+        a.plot(x + 0.3, fit["mean"], "D", ms=5.5, color=OBSERVED_COLOR)
+        a.text(
+            x, 1.0, f"{fit['p']:.3f}", transform=a.get_xaxis_transform(),
+            ha="center", va="bottom", fontsize=6.5,
+        )  # fmt: skip
+    a.text(
+        -0.02, 1.0, "p", transform=a.transAxes, ha="right", va="bottom",
+        fontsize=6.5, style="italic",
+    )  # fmt: skip
+    a.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
+    a.set_ylabel("post-exit − in-port flash response\n(firing rate ÷ mean)")
+
+    for color, panel in zip(colors, panels, strict=True):
+        result = report["panels"][panel]
+        x = [int(v) for v in result["todays_mice_kept"]]
+        b.plot(x, list(result["todays_mice_kept"].values()), "o-", color=color, ms=3)
+        units = result[f"by_units_at_{UNITS_AT_MICE}_mice"]
+        c.plot([int(u) for u in units], list(units.values()), "o-", color=color, ms=3)
+    for axis in (b, c):
+        axis.axhline(report["power"], color=REFERENCE_COLOR, ls="--", lw=0.8)
+        axis.set_ylim(0, 1.03)
+        axis.set_ylabel(f"power (p < {report['alpha']})")
+    b.set_xticks(x)
+    b.set_xlabel(f"number of mice (today's {len(mice)} + new mice)")
+    c.set_xscale("log")
+    c.set_xticks(UNITS, [str(u) for u in UNITS])
+    c.minorticks_off()
+    c.set_xlabel(
+        f"units for each new mouse\n(today's {len(mice)} + "
+        f"{UNITS_AT_MICE - len(mice)} new mice)"
+    )
 
 
 if __name__ == "__main__":
