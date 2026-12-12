@@ -35,9 +35,10 @@ design `--root results/glm --out results/glm/models/current`). Writes
     uv run python -m thesis.ephys.analyses.glm.design_collinearity
 
 `--committee` (2026-12-11): the terms of the models of the committee meeting
-(`models.py`: choice kernels before the response entry, the center-exit
-kernel, the recovery counter), with M5, M5_CHOICE_PRE and M5_CHOICE_FLASH
-on the same scale. For each of those terms: GVIF^(1/p) and its first
+(`models.py`: choice kernels before the response entry, with and without
+the cut at the first flash, the center-exit kernel, the left-turn and
+right-turn kernels, the recovery counter), with M5, M5_CHOICE_PRE and
+M5_CHOICE_FLASH on the same scale. For each of those terms: GVIF^(1/p) and its first
 canonical correlation with each other term of `PARTNERS`, the median over
 units, per mouse and pooled. Inputs: `collinearity.py --out
 results/glm/models/collinearity_committee/<model>`. Writes
@@ -148,13 +149,22 @@ COMMITTEE = (
     "M5_CHOICE_PRE",
     "M5_CHOICE_FLASH",
     *(
-        f"M5_CHOICE_ENTRY_{ms}{exit}"
+        f"M5_CHOICE_ENTRY_{ms}{variant}"
         for ms in ("050", "100", "150", "200")
-        for exit in ("", "_EXIT")
+        for variant in ("", "_EXIT", "_TURN", "_CUT", "_CUT_TURN")
+        if not (ms == "200" and variant.startswith("_CUT"))
     ),
-    *(f"M5_COUNTER_{ms}{cap}" for ms in (150, 250) for cap in ("", "_CAP")),
+    "M5_COUNTER_150",
+    "M5_COUNTER_250",
 )
-NEW_TERMS = ("choice_left", "choice_right", "center_exit", "recovery_counter")
+NEW_TERMS = (
+    "choice_left",
+    "choice_right",
+    "center_exit",
+    "turn_left",
+    "turn_right",
+    "recovery_counter",
+)
 PARTNERS = (
     "flash_first",
     "port_entry",

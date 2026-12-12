@@ -13,8 +13,8 @@ from the fitted design. The values are before the z-score of the fit.
   tick has the sign and size of the value of its event; events with value 0
   are left out. Terms with no point events (a column that is 1 over a period,
   the session drift, the exit cosines) are in b only. The recovery counter
-  (time since the last flash) is drawn as its sawtooth, scaled to its largest
-  value, under the flash rows.
+  (0 at each flash, up to 1) is drawn on its own 0 to 1 scale under the
+  events, with the flash times as light lines.
 - b: the columns of each term over the time of the trial, in the order of the
   design, each scaled to its largest absolute value. The fit uses bins up to
   the response entry only. Motion-energy PCs are not built here and are not
@@ -63,6 +63,7 @@ BASIS_EVENT = {
     dmat.PORT_ENTRY: "center entry",
     dmat.CHOICE_LEFT: "center exit",
     dmat.EXIT: "center exit",
+    dmat.TURN_LEFT: "center exit",
     dmat.COUNTER: "counter",
 }
 
@@ -75,10 +76,12 @@ LEAN_LABELS = {
     "flash_post_exit": "post-exit flashes",
     "flash_exit_first": "first post-exit flash",
     "flash_exit_later": "later post-exit flashes",
-    dmat.PORT_ENTRY: "fixation",
+    dmat.PORT_ENTRY: "port entry",
     dmat.CHOICE_LEFT: "left choice",
     dmat.CHOICE_RIGHT: "right choice",
     dmat.EXIT: "center exit",
+    dmat.TURN_LEFT: "left turn",
+    dmat.TURN_RIGHT: "right turn",
     dmat.COUNTER: "recovery counter",
 }
 
@@ -204,18 +207,39 @@ def draw(model: str, settings: dict) -> Path:
     gap = 2
     total = sum(len(block) + gap for *_, block in blocks) + gap * bool(design["video"])
     a_rows = len(event_rows) + 1
+    counter_height = 1.0 * (design["counter"] is not None)
 
     with plt.rc_context(FIGURE_STYLE):
-        fig = plt.figure(figsize=(10, 1.6 + 0.3 * a_rows + 0.07 * total))
+        fig = plt.figure(
+            figsize=(10, 1.6 + 0.3 * a_rows + counter_height + 0.07 * total)
+        )
         gs = fig.add_gridspec(
             2,
             2,
             width_ratios=(3.4, 1),
-            height_ratios=(0.3 * a_rows, 0.07 * total),
+            height_ratios=(0.3 * a_rows + counter_height, 0.07 * total),
             hspace=0.12,
             wspace=0.35,
         )
-        a = fig.add_subplot(gs[0, 0])
+        if counter_height:  # its own axes under the events, with a 0 to 1 scale
+            top = gs[0, 0].subgridspec(
+                2, 1, height_ratios=(0.3 * a_rows, counter_height), hspace=0.25
+            )
+            a = fig.add_subplot(top[0])
+            c = fig.add_subplot(top[1], sharex=a)
+            for x in 1000 * dmat.FLASH_SLOT_S * SLOTS:
+                c.axvline(x, color="0.85", lw=0.6, zorder=0)
+            for level in (0, 1):
+                c.axhline(level, color="0.6", lw=0.6, ls=":", zorder=0)
+            c.plot(t, design["counter"], color=COLORS["sensory"], lw=1.2)
+            c.set_ylim(-0.1, 1.15)
+            c.set_yticks([0, 1], ["0", "1"])
+            c.set_ylabel("recovery\ncounter", color=COLORS["sensory"])
+            c.tick_params(labelbottom=False)
+            for side in ("top", "right"):
+                c.spines[side].set_visible(False)
+        else:
+            a = fig.add_subplot(gs[0, 0])
         rows = [
             (
                 label(item["name"]),
@@ -224,14 +248,8 @@ def draw(model: str, settings: dict) -> Path:
             )
             for item in event_rows
         ]
-        if design["counter"] is not None:  # a sawtooth under the flash rows
-            rows.append(("recovery counter", COLORS["sensory"], None, None))
         rows.append(("spikes of the unit", HISTORY, design["spikes_ms"] / 1000, None))
         for row, (_, color, times, values) in enumerate(rows):
-            if times is None:
-                c = design["counter"]
-                a.plot(t, -row - 0.38 + 0.76 * c / c.max(), color=color, lw=1)
-                continue
             times = 1000 * np.asarray(times)
             if values is None:
                 a.vlines(times, -row - 0.38, -row + 0.38, color=color, lw=1.3)
