@@ -256,9 +256,13 @@ def plot(report: dict, model: str) -> None:
             a.plot([x + 0.3] * 2, [low, high], color=OBSERVED_COLOR, lw=1.4)
             a.plot(x + 0.3, fit["mean"], "D", ms=5.5, color=OBSERVED_COLOR)
             a.text(
-                x, 1.0, f"p = {fit['p']:.3f}", transform=a.get_xaxis_transform(),
-                ha="center", va="bottom", fontsize=6.5,
+                x, 1.01, f"{fit['p']:.3f}", transform=a.get_xaxis_transform(),
+                ha="center", va="bottom", fontsize=6,
             )  # fmt: skip
+        a.text(
+            -0.02, 1.01, "p =", transform=a.transAxes, ha="right", va="bottom",
+            fontsize=6,
+        )  # fmt: skip
         a.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
         a.set_xticks(range(len(panels)), [p.removesuffix(" ms") for p in panels])
         a.set_xlabel(
