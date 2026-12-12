@@ -33,10 +33,20 @@ design `--root results/glm --out results/glm/models/current`). Writes
 `figures/glm/models/collinearity.svg` and `results/glm/models/collinearity.json`.
 
     uv run python -m thesis.ephys.analyses.glm.design_collinearity
+
+`--committee` (2026-12-11): the terms of the models of the committee meeting
+(`models.py`: choice kernels before the response entry, the center-exit
+kernel, the recovery counter), with M5, M5_CHOICE_PRE and M5_CHOICE_FLASH
+on the same scale. For each of those terms: GVIF^(1/p) and its first
+canonical correlation with each other term of `PARTNERS`, the median over
+units, per mouse and pooled. Inputs: `collinearity.py --out
+results/glm/models/collinearity_committee/<model>`. Writes
+`results/glm/models/collinearity_committee.json`; no figure.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import matplotlib
@@ -133,7 +143,83 @@ def summary(design: str, data: dict) -> dict:
     }
 
 
+COMMITTEE = (
+    "M5",
+    "M5_CHOICE_PRE",
+    "M5_CHOICE_FLASH",
+    *(
+        f"M5_CHOICE_ENTRY_{ms}{exit}"
+        for ms in ("050", "100", "150", "200")
+        for exit in ("", "_EXIT")
+    ),
+    *(f"M5_COUNTER_{ms}{cap}" for ms in (150, 250) for cap in ("", "_CAP")),
+)
+NEW_TERMS = ("choice_left", "choice_right", "center_exit", "recovery_counter")
+PARTNERS = (
+    "flash_first",
+    "port_entry",
+    "flash_later_in_port",
+    "flash_post_exit",
+    *NEW_TERMS,
+)
+
+
+def committee() -> None:
+    """Write the GVIF and canonical correlations of the terms of the committee models."""
+    root = OUT / "collinearity_committee"
+
+    def medians(values, subjects):
+        return {
+            "pooled": round(float(np.median(values)), 3),
+            **{
+                m: round(float(np.median(values[subjects == m])), 3)
+                for m in dict.fromkeys(subjects)
+            },
+        }
+
+    stats = {}
+    for model in COMMITTEE:
+        files = [np.load(root / model / s / "collinearity.npz") for s in SESSIONS]
+        names = list(files[0]["regressors"])
+        if any(list(z["regressors"]) != names for z in files):
+            raise ValueError(f"{model}: the terms differ between sessions.")
+        subjects = np.concatenate(
+            [[s.split("_")[0]] * len(z["gvif"]) for s, z in zip(SESSIONS, files)]
+        )
+        gvif = np.vstack([z["gvif"] for z in files])
+        pairs = np.vstack([z["unit_shared_directions"] for z in files])
+        if not np.isfinite(gvif).all():
+            raise ValueError(f"{model}: non-finite GVIF.")
+        stats[model] = {
+            term: {
+                "gvif_per_column": medians(gvif[:, names.index(term)], subjects),
+                "canonical_r": {
+                    other: medians(
+                        pairs[:, names.index(term), names.index(other)], subjects
+                    )
+                    for other in PARTNERS
+                    if other in names and other != term
+                },
+            }
+            for term in NEW_TERMS
+            if term in names
+        }
+    (OUT / "collinearity_committee.json").write_text(json.dumps(stats, indent=1))
+    for model, terms in stats.items():
+        for term, entry in terms.items():
+            r = "  ".join(
+                f"{o}={v['pooled']:.2f}" for o, v in entry["canonical_r"].items()
+            )
+            gvif = entry["gvif_per_column"]["pooled"]
+            print(f"{model:24s} {term:17s} gvif={gvif:.2f}  {r}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--committee", action="store_true")
+    if parser.parse_args().committee:
+        committee()
+        return
     data = {design: load(design) for design in DESIGNS}
     stats = {design: summary(design, data[design]) for design in DESIGNS}
     (OUT / "collinearity.json").write_text(json.dumps(stats, indent=1))

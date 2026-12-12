@@ -31,6 +31,7 @@ from damn.alignment import construct_timebins
 from damn.objects.basis_function_objects import BasisFunction, RaisedCosineBasis
 from damn.objects.design_matrix_objects import DesignMatrix
 from damn.objects.regressor_objects import EventRegressor
+from scipy.signal import lfilter
 
 from thesis.ephys.cache import atomic_output
 from thesis.ephys.trials import build_trial_table
@@ -318,20 +319,52 @@ CHOICE_LOG_STRETCH_S = EXIT_LOG_STRETCH_S
 # Churchland: a signal that is different for left and right choices can start
 # when the stimulus comes on and continue through the center exit; with kernels
 # that start at the exit, a larger flash response after the exit cannot be told
-# from that signal). Two candidates, set in `models.MODELS`:
-# - `CHOICE_EVENT` "first_flash": the impulse of each trial is at its first
-#   flash, not at its center exit, with one causal kernel to the response
-#   entry. The time from the first flash to the exit differs between trials
-#   (5th to 95th percentile 0.49 to 0.97 s over the four sessions), so this
-#   kernel cannot follow a change that is locked to the exit.
-# - `CHOICE_PRE_S` above 0: the impulse stays at the center exit, and the
-#   kernel also has `CHOICE_PRE_BASES` raised cosines with even spacing over
-#   that time before the exit (`WithPreEventBasis`); the part after the exit is
-#   that of M5. This kernel is not causal: it is the rate before the exit in
-#   the trials that end with that choice.
+# from that signal). `CHOICE_PRE_S` above 0: the impulse stays at the center
+# exit, and the kernel also has `CHOICE_PRE_BASES` raised cosines with even
+# spacing over that time before the exit (`WithPreEventBasis`); the part after
+# the exit is that of M5. This kernel is not causal: it is the rate before the
+# exit in the trials that end with that choice. A kernel on the first flash
+# (2026-12-10) was removed on 2026-12-11: the committee found it fully
+# confounded with the first-flash kernel.
+# `CHOICE_EVENT` "response_entry" (2026-12-11, Alex Huk; as in the models of
+# the Pillow lab): the impulse is at the response-port entry, and the kernel
+# covers only the `CHOICE_WINDOW_S` before it (the model has no bins after the
+# response entry, so a causal part has no data). `CHOICE_BASES` raised cosines
+# with even spacing (`TaperedCosineBasis`): the cosine on the event is kept, the
+# one on the far end is left out, so the kernel goes to 0 there with no step.
 CHOICE_EVENT = "exit"
 CHOICE_PRE_S = 0.0
 CHOICE_PRE_BASES = 0
+# Center exit (2026-12-11, Alex Huk: an exit term apart from the choice terms):
+# one impulse at the center exit of each trial, the same for left and right
+# trials, with a kernel from `EXIT_WINDOW_S` before to `EXIT_WINDOW_S` after
+# the exit. `EXIT_BASES` raised cosines, 100 ms apart, centered from -0.2 to
+# +0.2 s (`TaperedCosineBasis`): one smooth basis through the exit, with no
+# seam at the event (`WithPreEventBasis` has one by design) and 0 at both ends.
+# 100 ms is in the range of the other task kernels (75 to 150 ms).
+EXIT_KERNEL = False
+EXIT = "center_exit"
+EXIT_WINDOW_S = 0.3
+EXIT_BASES = 5
+# Recovery counter (2026-12-11, Alex Huk: "a counter that ticks and resets at
+# each flash, with a kernel"): one continuous value, the time since the last
+# modeled flash (s), 0 at each flash onset (`recovery_counter`), stopped at
+# `COUNTER_CAP_S` (None: no limit). Before the first flash of a trial it is
+# `COUNTER_BEFORE_S`, longer than any IFI of the 1-s train, so that the first
+# flash is "fully recovered"; with a cap the cap is lower and wins. A causal
+# kernel on it, with the basis of a flash kernel of the same length (8 cosines
+# over 150 ms, 13 over 250 ms): each column is the counter convolved with one
+# basis function, so just after a flash the kernel still sees the value before
+# the reset (the IFI). Not a gain on the flash kernel and not an interaction.
+# Built per trial on the window grid, with the counter before the window (the
+# constant before the first flash) in front, so no value comes from another
+# trial. In seconds; like every column it is z-scored on the training rows.
+RECOVERY_COUNTER = False
+COUNTER = "recovery_counter"
+COUNTER_WINDOW_S = 0.15
+COUNTER_BASES = 8
+COUNTER_CAP_S = None
+COUNTER_BEFORE_S = 1.0
 # The name of the model of `models.MODELS` that this design is, else None
 # (the full design). `THESIS_GLM_MODEL` (a name of `models.MODELS`) sets that model for a
 # whole run, also in the worker processes, which import this module again.
@@ -432,6 +465,26 @@ class WithPreEventBasis(BasisFunction):
         )
         basis[n_before:, self.n_pre :] = after
         return basis, times
+
+
+class TaperedCosineBasis(BasisFunction):
+    """Raised cosines with even spacing from `pre_s` before to `post_s` after the event.
+
+    The cosines are laid from the first bin to the last; a cosine centered on an
+    end that is not the event is left out, so the kernel goes to 0 there with
+    no step. `n_funcs` is the number that is kept.
+    """
+
+    def __init__(self, n_funcs: int, pre_s: float, post_s: float, binwidth_s):
+        self.n_funcs = n_funcs
+        super().__init__(pre_s, post_s, binwidth_s)
+
+    def construct_basis(self):
+        times, _, _ = construct_timebins(self.pre_s, self.post_s, self.binwidth_s)
+        first, last = int(times[0] != 0), int(times[-1] != 0)
+        count = self.n_funcs + first + last
+        position = (times - times[0]) / (times[-1] - times[0])
+        return _bumps(position, count)[:, first : count - last], times
 
 
 def training_zscore(
@@ -655,7 +708,11 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
     choice = StretchedCosineBasis(
         CHOICE_BASES, CHOICE_WINDOW_S + BINWIDTH_S, binwidth_s, CHOICE_LOG_STRETCH_S
     )
-    if CHOICE_PRE_S:
+    if CHOICE_EVENT == "response_entry":
+        choice = TaperedCosineBasis(
+            CHOICE_BASES, CHOICE_WINDOW_S + BINWIDTH_S, BINWIDTH_S, binwidth_s
+        )
+    elif CHOICE_PRE_S:
         choice = WithPreEventBasis(CHOICE_PRE_BASES, CHOICE_PRE_S + BINWIDTH_S, choice)
     bases = {
         FLASH_COMMON: flash,
@@ -682,7 +739,22 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
         ),
         # One basis object for both sides.
         **dict.fromkeys((CHOICE_LEFT, CHOICE_RIGHT), choice),
+        EXIT: TaperedCosineBasis(
+            EXIT_BASES,
+            EXIT_WINDOW_S + BINWIDTH_S,
+            EXIT_WINDOW_S + BINWIDTH_S,
+            binwidth_s,
+        ),
+        # Last: its columns come after the event regressors (`build_task_design`).
+        # Its own object, not the flash basis, though the same shape.
+        COUNTER: RaisedCosineBasis(
+            COUNTER_BASES, 0, COUNTER_WINDOW_S + BINWIDTH_S, binwidth_s
+        ),
     }
+    if not EXIT_KERNEL:
+        del bases[EXIT]
+    if not RECOVERY_COUNTER:
+        del bases[COUNTER]
     if not PORT_ENTRY_KERNEL:
         del bases[PORT_ENTRY]
     if not CHOICE_KERNELS:
@@ -855,6 +927,30 @@ def flash_events(trials) -> np.ndarray:
     return np.concatenate(times)
 
 
+def recovery_counter(times: np.ndarray, trials) -> np.ndarray:
+    """Return the recovery counter (s) at `times` (one row per trial).
+
+    The time since the last modeled flash of the trial (as `flash_events`), 0
+    at each flash; `COUNTER_BEFORE_S` before the first flash; stopped at
+    `COUNTER_CAP_S` if that is set.
+    """
+    out = np.empty_like(times, dtype=float)
+    for row, (flashes, center_entry, response_entry) in enumerate(
+        zip(
+            trials["stim_pulse_times_s"],
+            trials["center_entry_s"],
+            trials["response_port_entry_s"],
+            strict=True,
+        )
+    ):
+        flashes = np.asarray(flashes, dtype=float)
+        modeled = flashes[(flashes >= center_entry) & (flashes <= response_entry)]
+        last = np.searchsorted(modeled, times[row], side="right") - 1
+        since = times[row] - modeled[np.maximum(last, 0)]
+        out[row] = np.where(last >= 0, since, COUNTER_BEFORE_S)
+    return out if COUNTER_CAP_S is None else np.minimum(out, COUNTER_CAP_S)
+
+
 def flash_after_exit(trials) -> np.ndarray:
     """Return the period of each modeled flash, in the order of `flash_events`.
 
@@ -946,16 +1042,17 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
     right = trials["response"].to_numpy() == 1
     if CHOICE_KERNELS and left.sum() + right.sum() != len(trials):
         raise ValueError("Each center exit must be in exactly one choice term.")
-    if CHOICE_EVENT not in ("exit", "first_flash"):
+    if CHOICE_EVENT not in ("exit", "response_entry"):
         raise ValueError(f"Unknown choice event {CHOICE_EVENT!r}.")
-    choice_times, choice_event = (
-        (np.asarray(alignments, dtype=float), "first flash")
-        if CHOICE_EVENT == "first_flash"
-        else (exits, "center exit")
-    )
-    choice_span = f"from {CHOICE_PRE_S} s before it, " * bool(CHOICE_PRE_S) + (
-        f"0 after {CHOICE_WINDOW_S} s"
-    )
+    if CHOICE_EVENT == "response_entry":
+        choice_times = trials["response_port_entry_s"].to_numpy(dtype=float)
+        choice_event = "response entry"
+        choice_span = f"from {CHOICE_WINDOW_S} s before it to it"
+    else:
+        choice_times, choice_event = exits, "center exit"
+        choice_span = f"from {CHOICE_PRE_S} s before it, " * bool(CHOICE_PRE_S) + (
+            f"0 after {CHOICE_WINDOW_S} s"
+        )
     specifications = [
         *(
             (name, flashes[mask], None, "sensory", coding)
@@ -1034,6 +1131,14 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             "task",
             f"one kernel on the {choice_event} of a right trial, {choice_span}",
         ),
+        (
+            EXIT,
+            exits,
+            None,
+            "task",
+            f"one kernel on the center exit, from {EXIT_WINDOW_S} s before to "
+            f"{EXIT_WINDOW_S} s after it",
+        ),
     ]
     specifications = [spec for spec in specifications if spec[0] in bases]
     design = DesignMatrix(alignments, PRE_S, POST_S, BINWIDTH_S)
@@ -1080,6 +1185,30 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             values[:, columns] *= before_exit.ravel()[:, None]
             item["trials_longer_than_window"] = int(np.sum(holds > HOLD_WINDOW_S))
         cursor += item["columns"]
+    if RECOVERY_COUNTER:
+        # Causal convolution per trial; the bins before the window hold the
+        # counter before the first flash, so no value comes from another trial.
+        basis = bases[COUNTER]
+        basis.ensure_constructed(BINWIDTH_S)
+        lags = len(basis.basis) - 1
+        before = times[:, :1] - BINWIDTH_S * np.arange(lags, 0, -1)
+        counter = recovery_counter(np.hstack((before, times)), trials)
+        block = np.stack(
+            [lfilter(b, 1, counter, axis=1)[:, lags:] for b in basis.basis.T], axis=-1
+        )
+        values = np.column_stack((values, block.reshape(-1, block.shape[-1])))
+        manifest.append(
+            {
+                "name": COUNTER,
+                "group": "sensory",
+                "events": len(flashes),
+                "columns": block.shape[-1],
+                "kernel_range_s": [0.0, float(basis.basis_time[-1])],
+                "coding": "the time since the last flash (s), 0 at each flash, "
+                f"stopped at {COUNTER_CAP_S} s, {COUNTER_BEFORE_S} s before the "
+                "first flash; convolved with a causal basis",
+            }
+        )
     if FIXATION_COLUMN:
         entry = trials["center_entry_s"].to_numpy(dtype=float)[:, None]
         first = np.asarray(alignments, dtype=float)[:, None]
