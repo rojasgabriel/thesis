@@ -37,8 +37,8 @@ Panels: a, flash-excited units aligned to the first flash; b, the same
 trials aligned to the center entry; c, the difference of the half-change times for
 each alignment; d to f, the same for the flash-suppressed units.
 
-The script writes `flash_or_entry.svg` (figures/glm_lean) and
-`flash_or_entry.json` (results/glm_lean).
+The script writes `flash_or_entry.svg` (figures/glm/models) and
+`flash_or_entry.json` (results/glm/models).
 
     uv run python -m thesis.ephys.analyses.glm.flash_or_entry
 """
@@ -58,6 +58,7 @@ import numpy as np
 from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.fit import build_unit_counts
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
+from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
 from thesis.ephys.analyses.glm.peaks import load_excited_units, load_suppressed_units
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
@@ -284,10 +285,10 @@ def draw(sessions: list[dict], stats: dict, output: Path, figsize=(7.4, 4.3)) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, default=Path("results/glm_lean"))
+    parser.add_argument("--out", type=Path, default=MODELS_OUT)
     args = parser.parse_args()
     if args.out.resolve() == Path("results/glm").resolve():
-        raise ValueError("Write under results/glm_lean, not results/glm.")
+        raise ValueError("Write under results/glm/models, not results/glm.")
     sessions = [session_traces(s) for s in SESSIONS]
     stats = {kind: statistics(sessions, kind) for kind in KINDS}
     report = {

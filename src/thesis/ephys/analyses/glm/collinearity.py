@@ -51,12 +51,12 @@ Units (`--units`), trials, alignment, and exclusions are those of `fit.py`.
 The sampling unit is the unit. The script writes `collinearity.json` in
 `--out` (default `results/glm/`) and `collinearity.npz` in each session
 directory of `--out`. The design is read from `--root` (default `--out`) and
-the units from the fit in `--units-root` (default `--root`), so that a lean
-design (`lean.py`) can be measured on the units of the full fit:
+the units from the fit in `--units-root` (default `--root`), so that a design
+of `models.py` can be measured on the units of the full fit:
 
     uv run python -m thesis.ephys.analyses.glm.collinearity
     THESIS_GLM_MODEL=M2 uv run python -m thesis.ephys.analyses.glm.collinearity \\
-        --root results/glm_lean/M2 --out results/glm_lean/M2 --units-root results/glm
+        --root results/glm/models/M2 --out results/glm/models/M2 --units-root results/glm
 """
 
 from __future__ import annotations
@@ -188,7 +188,7 @@ def main() -> None:
             / "checkpoints",
             "unit_*_final.json",
         )
-        # A lean design (`lean.py`) has no video.
+        # A design of `models.py` has no video.
         components = 0 if metadata.get("model") else int(final[0]["components"])
         groups = {
             name: columns
