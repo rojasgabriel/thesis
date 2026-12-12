@@ -51,7 +51,9 @@ then units).
 Panels: a, the flash-aligned rate by time bin, in port (all gaps); b, the
 same after exit; c, the window peak of each unit against the time bin, both
 periods; d and e, the pooled median at a 40-ms, 80-ms and 80+ ms gap, in port
-and after exit. The first flash is the reference in each panel.
+and after exit. In c, d and e the first flash is the reference at time 0. The
+PSTH panels (a, b and the second figure) do not show the first-flash trace
+(Anne, 2026-12-11); its statistics stay in the JSON.
 
 Second figure, `flash_by_time_gaps.svg`: the flash-aligned rate of a and b,
 one column for each gap from the flash before (40, 80, 120-160, 200 ms or
@@ -286,26 +288,26 @@ def bin_color(name: str, b: int, n_bins: int):
 
 
 def plot_traces(axis, sessions, kind: str, name: str, gap: str, n_bins: int) -> list:
-    """Draw the mean rate ± SEM over units of the first flash and of each time bin.
+    """Draw the mean rate ± SEM over units of each time bin.
 
-    Returns (time bin or None for the first flash, color, units) of each trace.
+    Returns (time bin, color, units) of each trace.
     """
     drawn = []
-    for b in [None, *range(n_bins)]:
-        k = FIRST if b is None else key(name, b, gap)
+    for b in range(n_bins):
+        k = key(name, b, gap)
         units = np.asarray(
             [t[k] for data in sessions for t in data[kind]["traces"] if k in t]
         )
         if not len(units):
             continue
-        color = OBSERVED_COLOR if b is None else bin_color(name, b, n_bins)
+        color = bin_color(name, b, n_bins)
         units = gaussian_filter1d(units, SMOOTH_MS, axis=-1)
         mean = units.mean(0)
         sem = units.std(0, ddof=1) / np.sqrt(len(units))
         axis.fill_between(
             LAGS_MS, mean - sem, mean + sem, color=color, alpha=0.15, lw=0
         )
-        axis.plot(LAGS_MS, mean, color=color, lw=1.4 if b is None else 1.1)
+        axis.plot(LAGS_MS, mean, color=color, lw=1.1)
         drawn.append((b, color, len(units)))
     axis.axvline(0, color=OBSERVED_COLOR, ls="--", lw=0.7)
     axis.set_xlim(LAGS_MS[0], LAGS_MS[-1])
@@ -331,7 +333,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                 axis.text(
                     1.02,
                     1.0 - 0.075 * line,
-                    ("first flash" if b is None else labels[b]) + f" ({units})",
+                    f"{labels[b]} ({units})",
                     color=color,
                     transform=axis.transAxes,
                     ha="left",
@@ -520,8 +522,8 @@ def draw_gap_block(figure, sessions, kind: str, n_bins: int, labels, legend=True
             if (r, c) != (0, 0):
                 axis.sharey(axes[0][0])
             drawn = plot_traces(axis, sessions, kind, name, gap, n_bins)
-            shown.update(b for b, _, _ in drawn if b is not None)
-            if len(drawn) < 2:
+            shown.update(b for b, _, _ in drawn)
+            if not drawn:
                 axis.text(
                     0.97,
                     0.95,
@@ -542,8 +544,6 @@ def draw_gap_block(figure, sessions, kind: str, n_bins: int, labels, legend=True
         lines = [("time in the train:", OBSERVED_COLOR)] + [
             (labels[b], bin_color(name, b, n_bins)) for b in sorted(shown)
         ]
-        if r == 0:
-            lines.insert(0, ("first flash", OBSERVED_COLOR))
         for line, (text, color) in enumerate(lines):
             axes[r][-1].text(
                 1.08,
