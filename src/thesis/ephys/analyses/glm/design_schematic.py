@@ -12,7 +12,9 @@ from the fitted design. The values are before the z-score of the fit.
   `build_task_design` gives to each regressor), and the spikes of the unit. A
   tick has the sign and size of the value of its event; events with value 0
   are left out. Terms with no point events (a column that is 1 over a period,
-  the session drift, the exit cosines) are in b only.
+  the session drift, the exit cosines) are in b only. The recovery counter
+  (time since the last flash) is drawn as its sawtooth, scaled to its largest
+  value, under the flash rows.
 - b: the columns of each term over the time of the trial, in the order of the
   design, each scaled to its largest absolute value. The fit uses bins up to
   the response entry only. Motion-energy PCs are not built here and are not
@@ -60,6 +62,8 @@ BASIS_EVENT = {
     "withdrawal": "center exit",
     dmat.PORT_ENTRY: "center entry",
     dmat.CHOICE_LEFT: "center exit",
+    dmat.EXIT: "center exit",
+    dmat.COUNTER: "counter",
 }
 
 
@@ -67,13 +71,15 @@ BASIS_EVENT = {
 LEAN_LABELS = {
     "flash_first": "first flash",
     "flash_other": "all other flashes",
-    "flash_later_in_port": "later flashes in port",
-    "flash_post_exit": "flashes after the exit",
-    "flash_exit_first": "first flash after the exit",
-    "flash_exit_later": "later flashes after the exit",
+    "flash_later_in_port": "later in-port flashes",
+    "flash_post_exit": "post-exit flashes",
+    "flash_exit_first": "first post-exit flash",
+    "flash_exit_later": "later post-exit flashes",
     dmat.PORT_ENTRY: "fixation",
     dmat.CHOICE_LEFT: "left choice",
     dmat.CHOICE_RIGHT: "right choice",
+    dmat.EXIT: "center exit",
+    dmat.COUNTER: "recovery counter",
 }
 
 
@@ -139,8 +145,9 @@ def build(settings: dict) -> dict:
                 basis,
                 terms,
                 COLORS[manifest[names.index(terms[0])]["group"]],
-                "first flash"
-                if terms[0] == dmat.CHOICE_LEFT and dmat.CHOICE_EVENT == "first_flash"
+                "response entry"
+                if terms[0] == dmat.CHOICE_LEFT
+                and dmat.CHOICE_EVENT == "response_entry"
                 else BASIS_EVENT.get(terms[0], "flash"),
             )
             for basis, terms in shared.values()
@@ -154,6 +161,12 @@ def build(settings: dict) -> dict:
             )
         panels.append((dmat.spike_history_basis(), ["history"], HISTORY, "spike"))
         video = video_count()
+        # The counter at each bin of the first trial, for the sawtooth in a.
+        counter = (
+            dmat.recovery_counter(alignments[:1, None] + t, trials.iloc[:1])[0]
+            if dmat.COUNTER in names
+            else None
+        )
     rows = len(dmat.construct_timebins(dmat.PRE_S, dmat.POST_S, dmat.BINWIDTH_S)[0])
     return dict(
         time_ms=np.arange(rows) * 1000 * dmat.BINWIDTH_S - 1000 * dmat.PRE_S,
@@ -164,6 +177,7 @@ def build(settings: dict) -> dict:
         spikes_ms=1000 * spikes,
         panels=panels,
         video=video,
+        counter=None if counter is None else counter[:rows],
     )
 
 
@@ -210,8 +224,14 @@ def draw(model: str, settings: dict) -> Path:
             )
             for item in event_rows
         ]
+        if design["counter"] is not None:  # a sawtooth under the flash rows
+            rows.append(("recovery counter", COLORS["sensory"], None, None))
         rows.append(("spikes of the unit", HISTORY, design["spikes_ms"] / 1000, None))
         for row, (_, color, times, values) in enumerate(rows):
+            if times is None:
+                c = design["counter"]
+                a.plot(t, -row - 0.38 + 0.76 * c / c.max(), color=color, lw=1)
+                continue
             times = 1000 * np.asarray(times)
             if values is None:
                 a.vlines(times, -row - 0.38, -row + 0.38, color=color, lw=1.3)
@@ -273,7 +293,9 @@ def draw(model: str, settings: dict) -> Path:
         for i, (basis, terms, color, event) in enumerate(design["panels"]):
             axis = fig.add_subplot(right[i])
             axis.plot(1000 * basis.basis_time, basis.basis, color=color, lw=1)
-            axis.set_xlabel(f"time from {event} (ms)")
+            axis.set_xlabel(
+                "lag (ms)" if event == "counter" else f"time from {event} (ms)"
+            )
             axis.set_ylabel("basis function")
             axis.text(
                 0,
