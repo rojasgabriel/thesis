@@ -12,7 +12,9 @@ from the fitted design. The values are before the z-score of the fit.
   `build_task_design` gives to each regressor), and the spikes of the unit. A
   tick has the sign and size of the value of its event; events with value 0
   are left out. Terms with no point events (a column that is 1 over a period,
-  the session drift, the exit cosines) are in b only.
+  the session drift, the exit cosines) are in b only. The recovery counter
+  (0 at each flash, up to 1) is drawn on its own 0 to 1 scale under the
+  events, with the flash times as light lines.
 - b: the columns of each term over the time of the trial, in the order of the
   design, each scaled to its largest absolute value. The fit uses bins up to
   the response entry only. Motion-energy PCs are not built here and are not
@@ -60,6 +62,9 @@ BASIS_EVENT = {
     "withdrawal": "center exit",
     dmat.PORT_ENTRY: "center entry",
     dmat.CHOICE_LEFT: "center exit",
+    dmat.EXIT: "center exit",
+    dmat.TURN_LEFT: "center exit",
+    dmat.COUNTER: "counter",
 }
 
 
@@ -67,17 +72,24 @@ BASIS_EVENT = {
 LEAN_LABELS = {
     "flash_first": "first flash",
     "flash_other": "all other flashes",
-    "flash_later_in_port": "later flashes in port",
-    "flash_post_exit": "flashes after the exit",
-    "flash_exit_first": "first flash after the exit",
-    "flash_exit_later": "later flashes after the exit",
-    dmat.PORT_ENTRY: "fixation",
+    "flash_later_in_port": "later in-port flashes",
+    "flash_post_exit": "post-exit flashes",
+    "flash_exit_first": "first post-exit flash",
+    "flash_exit_later": "later post-exit flashes",
+    dmat.PORT_ENTRY: "port entry",
     dmat.CHOICE_LEFT: "left choice",
     dmat.CHOICE_RIGHT: "right choice",
+    dmat.EXIT: "center exit",
+    dmat.TURN_LEFT: "left turn",
+    dmat.TURN_RIGHT: "right turn",
+    dmat.COUNTER: "recovery counter",
 }
 
 
 def label(name: str) -> str:
+    # A side kernel at the center exit is a turn, one at the response entry a choice.
+    if name in (dmat.CHOICE_LEFT, dmat.CHOICE_RIGHT) and dmat.CHOICE_EVENT == "exit":
+        return LEAN_LABELS[name].replace("choice", "turn")
     if name in LEAN_LABELS:
         return LEAN_LABELS[name]
     return REGRESSORS.get(name, (name.replace("_", " "),))[0]
@@ -139,8 +151,9 @@ def build(settings: dict) -> dict:
                 basis,
                 terms,
                 COLORS[manifest[names.index(terms[0])]["group"]],
-                "first flash"
-                if terms[0] == dmat.CHOICE_LEFT and dmat.CHOICE_EVENT == "first_flash"
+                "response entry"
+                if terms[0] == dmat.CHOICE_LEFT
+                and dmat.CHOICE_EVENT == "response_entry"
                 else BASIS_EVENT.get(terms[0], "flash"),
             )
             for basis, terms in shared.values()
@@ -154,6 +167,12 @@ def build(settings: dict) -> dict:
             )
         panels.append((dmat.spike_history_basis(), ["history"], HISTORY, "spike"))
         video = video_count()
+        # The counter at each bin of the first trial, for the sawtooth in a.
+        counter = (
+            dmat.recovery_counter(alignments[:1, None] + t, trials.iloc[:1])[0]
+            if dmat.COUNTER in names
+            else None
+        )
     rows = len(dmat.construct_timebins(dmat.PRE_S, dmat.POST_S, dmat.BINWIDTH_S)[0])
     return dict(
         time_ms=np.arange(rows) * 1000 * dmat.BINWIDTH_S - 1000 * dmat.PRE_S,
@@ -164,6 +183,7 @@ def build(settings: dict) -> dict:
         spikes_ms=1000 * spikes,
         panels=panels,
         video=video,
+        counter=None if counter is None else counter[:rows],
     )
 
 
@@ -190,18 +210,39 @@ def draw(model: str, settings: dict) -> Path:
     gap = 2
     total = sum(len(block) + gap for *_, block in blocks) + gap * bool(design["video"])
     a_rows = len(event_rows) + 1
+    counter_height = 1.0 * (design["counter"] is not None)
 
     with plt.rc_context(FIGURE_STYLE):
-        fig = plt.figure(figsize=(10, 1.6 + 0.3 * a_rows + 0.07 * total))
+        fig = plt.figure(
+            figsize=(10, 1.6 + 0.3 * a_rows + counter_height + 0.07 * total)
+        )
         gs = fig.add_gridspec(
             2,
             2,
             width_ratios=(3.4, 1),
-            height_ratios=(0.3 * a_rows, 0.07 * total),
+            height_ratios=(0.3 * a_rows + counter_height, 0.07 * total),
             hspace=0.12,
             wspace=0.35,
         )
-        a = fig.add_subplot(gs[0, 0])
+        if counter_height:  # its own axes under the events, with a 0 to 1 scale
+            top = gs[0, 0].subgridspec(
+                2, 1, height_ratios=(0.3 * a_rows, counter_height), hspace=0.25
+            )
+            a = fig.add_subplot(top[0])
+            c = fig.add_subplot(top[1], sharex=a)
+            for x in 1000 * dmat.FLASH_SLOT_S * SLOTS:
+                c.axvline(x, color="0.85", lw=0.6, zorder=0)
+            for level in (0, 1):
+                c.axhline(level, color="0.6", lw=0.6, ls=":", zorder=0)
+            c.plot(t, design["counter"], color=COLORS["sensory"], lw=1.2)
+            c.set_ylim(-0.1, 1.15)
+            c.set_yticks([0, 1], ["0", "1"])
+            c.set_ylabel("recovery\ncounter", color=COLORS["sensory"])
+            c.tick_params(labelbottom=False)
+            for side in ("top", "right"):
+                c.spines[side].set_visible(False)
+        else:
+            a = fig.add_subplot(gs[0, 0])
         rows = [
             (
                 label(item["name"]),
@@ -273,7 +314,9 @@ def draw(model: str, settings: dict) -> Path:
         for i, (basis, terms, color, event) in enumerate(design["panels"]):
             axis = fig.add_subplot(right[i])
             axis.plot(1000 * basis.basis_time, basis.basis, color=color, lw=1)
-            axis.set_xlabel(f"time from {event} (ms)")
+            axis.set_xlabel(
+                "lag (ms)" if event == "counter" else f"time from {event} (ms)"
+            )
             axis.set_ylabel("basis function")
             axis.text(
                 0,
