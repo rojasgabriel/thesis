@@ -342,7 +342,8 @@ def main() -> None:
         from thesis.ephys.analyses.glm import models
 
         settings = models.MODELS[model]
-    print(draw(model, settings))
+    with dmat.switched(settings):  # the labels read the model's settings too
+        print(draw(model, settings))
 
 
 if __name__ == "__main__":
