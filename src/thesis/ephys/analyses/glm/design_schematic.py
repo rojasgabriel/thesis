@@ -87,6 +87,9 @@ LEAN_LABELS = {
 
 
 def label(name: str) -> str:
+    # A side kernel at the center exit is a turn, one at the response entry a choice.
+    if name in (dmat.CHOICE_LEFT, dmat.CHOICE_RIGHT) and dmat.CHOICE_EVENT == "exit":
+        return LEAN_LABELS[name].replace("choice", "turn")
     if name in LEAN_LABELS:
         return LEAN_LABELS[name]
     return REGRESSORS.get(name, (name.replace("_", " "),))[0]
