@@ -138,7 +138,7 @@ WITHDRAWAL_KERNEL = False
 # almost flat and only the longer holds give data. No step goes with the
 # kernel. In a trial with a hold longer than the window, the kernel keeps its
 # last value up to the center exit. A stretch of 0 gives even spacing in time
-# (`hold_grid.py`). The window is 0.7 s, the 95th percentile of the fixation in
+# (`hold_grid.py`). The window is 0.7 s, the 95th percentile of the hold in
 # both mice (2026-10-15): with 0.95 s, the part after 0.7 s rested on 1 to 3%
 # of the trials and was not stable between halves of the trials.
 HOLD_KERNEL = True
@@ -149,11 +149,11 @@ HOLD_WINDOW_S = 0.7
 # (`parameter_recovery --grid hold_grid`).
 HOLD_BASES = 10
 HOLD_LOG_STRETCH_S = 0.05
-# A factor on the columns of the fixation kernel after the z-score. With 1 the
-# fixation kernel has the same L2 penalty as the other terms: the model in use,
+# A factor on the columns of the hold kernel after the z-score. With 1 the
+# hold kernel has the same L2 penalty as the other terms: the model in use,
 # and the common practice. With a factor above 1 the penalty on its weights is
 # that factor squared times weaker. With the same penalty, the fit makes the
-# fixation kernel too small and gives a part of the level to the flash × after exit
+# hold kernel too small and gives a part of the level to the flash × after exit
 # kernels (`leak_test.py`); a factor of 10 removes that leak with the same
 # prediction (the sensitivity fit, removed 2026-10-29: `leak_test.py` corrects
 # for the leak; old fits in `results/glm/_before_flash_side_2026_10_29/`). The
@@ -169,14 +169,14 @@ HOLD_PENALTY_SCALE = 1.0
 # is built for each unit and is the reference band, at 1: only the ratios of
 # the bands matter, because the overall penalty is chosen for each unit. All 1
 # is one penalty for all terms (the model in use). The factors are chosen with
-# `band_grid.py`; the fixation factor above multiplies that of its band.
+# `band_grid.py`; the hold factor above multiplies that of its band.
 BAND_SCALES = {"flash": 1.0, "task": 1.0, "nuisance": 1.0}
 # Pre-stimulus: one column that is 1 from the center entry to the first flash,
 # where no other term is on. Its weight has no common sign over units; it sets
 # the rate of each unit in the port before the stimulus.
 # Names: the figures and the docs call this column "pre-stimulus" (it was
-# "initiation" to 2026-10-15) and the hold kernel "fixation". The keys ("fixation", "hold") stay, because
-# the saved fits use them.
+# "initiation" to 2026-10-15). The keys ("fixation", "hold") stay, because the
+# saved fits use them; the figures do not say "fixation" (2026-12-11).
 FIXATION_COLUMN = True
 FIXATION = "fixation"
 # Earlier parameterizations of that term, for `hold_grid.py`: one column that is 1 from
@@ -207,9 +207,9 @@ DRIFT_KNOTS = 6
 # animals, so their motion-energy PCs are not the same measure.
 VIDEO_VIEWS = ("BackStereoView", "BottomView")
 # A second flash kernel for a flash after the center exit against a flash in
-# the fixation. In the model from 2026-10-12 (`candidate_terms.py`).
+# the port. In the model from 2026-10-12 (`candidate_terms.py`).
 FLASH_AFTER_EXIT_TERM = True
-# Names: the figures and the docs call a flash in the fixation "in port" and a
+# Names: the figures and the docs call a flash in the port "in-port" and a
 # flash after the center exit "after exit", and this term "flash × after exit". These are
 # task periods; the model has no measure of locomotion in them.
 FLASH_AFTER_EXIT = "flash_after_exit"
@@ -227,7 +227,7 @@ FLASH_AFTER_EXIT = "flash_after_exit"
 FLASH_RECOVERY_TERM = True
 # Flash × side (in the model from 2026-10-29; `candidate_terms.py` passed it in
 # both original mice): the side of the response (+1 right, -1 left)
-# for a flash after the center exit, 0 in the fixation and for the first flash.
+# for a flash after the center exit, 0 in the port and for the first flash.
 # After the exit the head turns to that side, so the LED panel above the center
 # port lies in another part of the visual field; this kernel is how the flash
 # response differs between the two sides. Without it, a side-dependent flash
@@ -259,8 +259,8 @@ TURN_DIRECTION_TERM = True
 TURN_DIRECTION = "turn_direction"
 TURN_DIRECTION_S = 1.3
 TURN_DIRECTION_BASES = 8
-# The log stretch of the exit basis. It has the value of the fixation kernel,
-# but its own name, so that a grid of the fixation kernel (`hold_grid.py`)
+# The log stretch of the exit basis. It has the value of the hold kernel,
+# but its own name, so that a grid of the hold kernel (`hold_grid.py`)
 # does not change the exit basis also.
 EXIT_LOG_STRETCH_S = 0.025
 # Previous outcome, a candidate (`candidate_terms.py`): +1 if the last trial
@@ -279,10 +279,9 @@ PREVIOUS_OUTCOME = "previous_outcome"
 # the exit a term of its own.
 RESPONSE_PERIOD_TERM = True
 RESPONSE_PERIOD = "response_period"
-# Port entry (2026-12-02, asked by Alex Huk for the models: "port
-# fixation"): one impulse at the center entry of each trial, with a causal
+# Port entry (2026-12-02, asked by Alex Huk): one impulse at the center entry of each trial, with a causal
 # kernel over `PORT_ENTRY_WINDOW_S` and 0 after it. It is the rate change of
-# the fixation, on the event that starts it. Unlike the fixation kernel
+# time in the center port, on the event that starts it. Unlike the hold kernel
 # (`HOLD_KERNEL`) it is not cut at the center exit and does not keep its last
 # value after the window: Alex rejects held (square-wave) regressors. The bases
 # are those of that kernel: 10 raised cosines, even in log(t + 50 ms). The
@@ -333,6 +332,12 @@ CHOICE_LOG_STRETCH_S = EXIT_LOG_STRETCH_S
 # with even spacing (`TaperedCosineBasis`): the cosine on the event is kept, the
 # one on the far end is left out, so the kernel goes to 0 there with no step.
 CHOICE_EVENT = "exit"
+# With "response_entry": True sets the choice columns to 0 in the bins before
+# the first flash of the trial (2026-12-11, asked by Gabriel), so the choice
+# kernel covers only the first flash to the response entry. Without it a long
+# kernel reaches back before the first flash, and before the center entry, in
+# the faster trials.
+CHOICE_CUT_BEFORE_FIRST_FLASH = False
 CHOICE_PRE_S = 0.0
 CHOICE_PRE_BASES = 0
 # Center exit (2026-12-11, Alex Huk: an exit term apart from the choice terms):
@@ -342,29 +347,35 @@ CHOICE_PRE_BASES = 0
 # +0.2 s (`TaperedCosineBasis`): one smooth basis through the exit, with no
 # seam at the event (`WithPreEventBasis` has one by design) and 0 at both ends.
 # 100 ms is in the range of the other task kernels (75 to 150 ms).
+# False: no term. "common": the one kernel above. "sided" (2026-12-11, asked
+# by Gabriel): two kernels with the same basis, the impulse at the center exit
+# in `TURN_LEFT` for a trial with a left response and in `TURN_RIGHT` for a
+# right response ("left turn", "right turn"), as the choice kernels.
 EXIT_KERNEL = False
 EXIT = "center_exit"
+TURN_LEFT = "turn_left"
+TURN_RIGHT = "turn_right"
 EXIT_WINDOW_S = 0.3
 EXIT_BASES = 5
 # Recovery counter (2026-12-11, Alex Huk: "a counter that ticks and resets at
-# each flash, with a kernel"): one continuous value, the time since the last
-# modeled flash (s), 0 at each flash onset (`recovery_counter`), stopped at
-# `COUNTER_CAP_S` (None: no limit). Before the first flash of a trial it is
-# `COUNTER_BEFORE_S`, longer than any IFI of the 1-s train, so that the first
-# flash is "fully recovered"; with a cap the cap is lower and wins. A causal
-# kernel on it, with the basis of a flash kernel of the same length (8 cosines
-# over 150 ms, 13 over 250 ms): each column is the counter convolved with one
-# basis function, so just after a flash the kernel still sees the value before
-# the reset (the IFI). Not a gain on the flash kernel and not an interaction.
-# Built per trial on the window grid, with the counter before the window (the
-# constant before the first flash) in front, so no value comes from another
-# trial. In seconds; like every column it is z-scored on the training rows.
+# each flash, with a kernel"; Gabriel: 0 at a flash, up to 1, back to 0 at the
+# next flash): one continuous value, min(time since the last modeled flash /
+# `RECOVERY_RAMP_S`, 1) (`recovery_counter`). It is 0 at each flash onset,
+# rises linearly, and is 1 (fully recovered) from `RECOVERY_RAMP_S` after the
+# flash on, and before the first flash of a trial. A causal kernel on it, with
+# the basis of a flash kernel of the same length (8 cosines over 150 ms, 13
+# over 250 ms): each column is the counter convolved with one basis function,
+# so just after a flash the kernel still sees the value before the reset (set
+# by the IFI). Not a gain on the flash kernel and not an interaction. Built per
+# trial on the window grid, with the counter before the window (1, before the
+# first flash) in front, so no value comes from another trial. Like every
+# column it is z-scored on the training rows.
 RECOVERY_COUNTER = False
 COUNTER = "recovery_counter"
 COUNTER_WINDOW_S = 0.15
 COUNTER_BASES = 8
-COUNTER_CAP_S = None
-COUNTER_BEFORE_S = 1.0
+# The time to reach 1 (s).
+RECOVERY_RAMP_S = 0.3
 # The name of the model of `models.MODELS` that this design is, else None
 # (the full design). `THESIS_GLM_MODEL` (a name of `models.MODELS`) sets that model for a
 # whole run, also in the worker processes, which import this module again.
@@ -739,11 +750,15 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
         ),
         # One basis object for both sides.
         **dict.fromkeys((CHOICE_LEFT, CHOICE_RIGHT), choice),
-        EXIT: TaperedCosineBasis(
-            EXIT_BASES,
-            EXIT_WINDOW_S + BINWIDTH_S,
-            EXIT_WINDOW_S + BINWIDTH_S,
-            binwidth_s,
+        # One basis object for the common term and the two sides.
+        **dict.fromkeys(
+            (EXIT, TURN_LEFT, TURN_RIGHT),
+            TaperedCosineBasis(
+                EXIT_BASES,
+                EXIT_WINDOW_S + BINWIDTH_S,
+                EXIT_WINDOW_S + BINWIDTH_S,
+                binwidth_s,
+            ),
         ),
         # Last: its columns come after the event regressors (`build_task_design`).
         # Its own object, not the flash basis, though the same shape.
@@ -751,8 +766,12 @@ def task_temporal_bases(*, defer: bool = False) -> dict[str, BasisFunction]:
             COUNTER_BASES, 0, COUNTER_WINDOW_S + BINWIDTH_S, binwidth_s
         ),
     }
-    if not EXIT_KERNEL:
+    if EXIT_KERNEL not in (False, "common", "sided"):
+        raise ValueError(f"Unknown exit kernel {EXIT_KERNEL!r}.")
+    if EXIT_KERNEL != "common":
         del bases[EXIT]
+    if EXIT_KERNEL != "sided":
+        del bases[TURN_LEFT], bases[TURN_RIGHT]
     if not RECOVERY_COUNTER:
         del bases[COUNTER]
     if not PORT_ENTRY_KERNEL:
@@ -930,9 +949,9 @@ def flash_events(trials) -> np.ndarray:
 def recovery_counter(times: np.ndarray, trials) -> np.ndarray:
     """Return the recovery counter (s) at `times` (one row per trial).
 
-    The time since the last modeled flash of the trial (as `flash_events`), 0
-    at each flash; `COUNTER_BEFORE_S` before the first flash; stopped at
-    `COUNTER_CAP_S` if that is set.
+    min(time since the last modeled flash of the trial (as `flash_events`) /
+    `RECOVERY_RAMP_S`, 1): 0 at each flash, 1 when fully recovered and before
+    the first flash.
     """
     out = np.empty_like(times, dtype=float)
     for row, (flashes, center_entry, response_entry) in enumerate(
@@ -947,19 +966,19 @@ def recovery_counter(times: np.ndarray, trials) -> np.ndarray:
         modeled = flashes[(flashes >= center_entry) & (flashes <= response_entry)]
         last = np.searchsorted(modeled, times[row], side="right") - 1
         since = times[row] - modeled[np.maximum(last, 0)]
-        out[row] = np.where(last >= 0, since, COUNTER_BEFORE_S)
-    return out if COUNTER_CAP_S is None else np.minimum(out, COUNTER_CAP_S)
+        out[row] = np.where(last >= 0, since / RECOVERY_RAMP_S, 1.0)
+    return np.minimum(out, 1.0)
 
 
 def flash_after_exit(trials) -> np.ndarray:
     """Return the period of each modeled flash, in the order of `flash_events`.
 
     1 for a flash at or after the center exit and 0 for a flash in the
-    fixation, so the common flash kernel is the response in the port and the
+    port, so the common flash kernel is the response in the port and the
     flash × after exit kernel is how the exit changes it (to 2026-10-16 the values
     were centered, which made the common kernel a mean of the two periods;
     the same columns in span). The first flash
-    of a trial gets 0: it is always in the fixation. The period is that of the
+    of a trial gets 0: it is always in the port. The period is that of the
     flash time; the kernel of a flash just before the exit goes on after it.
     """
     after, first = [], []
@@ -983,7 +1002,7 @@ def flash_side(trials) -> np.ndarray:
     """Return the side of the response for each modeled flash after the exit.
 
     +1 right, -1 left, in the order of `flash_events`; 0 for a flash in the
-    fixation and for the first flash of a trial (as `flash_after_exit`).
+    port and for the first flash of a trial (as `flash_after_exit`).
     """
     sides = []
     for flashes, center_entry, response_entry, response in zip(
@@ -1077,8 +1096,7 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             flashes,
             flash_after_exit(trials),
             "sensory",
-            "1 for a flash after the center exit, 0 in the fixation; "
-            "the first flash is 0",
+            "1 for a flash after the center exit, 0 in the port; the first flash is 0",
         ),
         (
             FLASH_RECOVERY,
@@ -1094,7 +1112,7 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             flash_side(trials) if FLASH_SIDE_TERM else None,
             "sensory",
             "the side of the response (+1 right, -1 left) for a flash after "
-            "the center exit; 0 in the fixation and for the first flash",
+            "the center exit; 0 in the port and for the first flash",
         ),
         (
             "hold",
@@ -1138,6 +1156,20 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             "task",
             f"one kernel on the center exit, from {EXIT_WINDOW_S} s before to "
             f"{EXIT_WINDOW_S} s after it",
+        ),
+        *(
+            (
+                name,
+                exits[side],
+                None,
+                "task",
+                f"one kernel on the center exit of a {word} trial, from "
+                f"{EXIT_WINDOW_S} s before to {EXIT_WINDOW_S} s after it",
+            )
+            for name, side, word in (
+                (TURN_LEFT, left, "left"),
+                (TURN_RIGHT, right, "right"),
+            )
         ),
     ]
     specifications = [spec for spec in specifications if spec[0] in bases]
@@ -1184,6 +1216,16 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
             values[beyond.ravel(), columns] = hold_basis.basis[-1]
             values[:, columns] *= before_exit.ravel()[:, None]
             item["trials_longer_than_window"] = int(np.sum(holds > HOLD_WINDOW_S))
+        if CHOICE_CUT_BEFORE_FIRST_FLASH and item["name"] in (
+            CHOICE_LEFT,
+            CHOICE_RIGHT,
+        ):
+            if CHOICE_EVENT != "response_entry":
+                raise ValueError("The cut is for choice kernels on the response entry.")
+            columns = slice(cursor, cursor + item["columns"])
+            before_first = times < np.asarray(alignments, dtype=float)[:, None]
+            values[before_first.ravel(), columns] = 0.0
+            item["coding"] += "; 0 before the first flash of the trial"
         cursor += item["columns"]
     if RECOVERY_COUNTER:
         # Causal convolution per trial; the bins before the window hold the
@@ -1204,9 +1246,9 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
                 "events": len(flashes),
                 "columns": block.shape[-1],
                 "kernel_range_s": [0.0, float(basis.basis_time[-1])],
-                "coding": "the time since the last flash (s), 0 at each flash, "
-                f"stopped at {COUNTER_CAP_S} s, {COUNTER_BEFORE_S} s before the "
-                "first flash; convolved with a causal basis",
+                "coding": "min(time since the last flash / "
+                f"{RECOVERY_RAMP_S} s, 1): 0 at each flash, 1 before the first "
+                "flash; convolved with a causal basis",
             }
         )
     if FIXATION_COLUMN:
