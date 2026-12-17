@@ -615,16 +615,19 @@ def plot(result, out):
                 )
         b.set_xticks(range(len(keys)), names)
         b.set_ylabel("response time, post-exit\nminus in-port (ms)")
+        # mouse markers in one row above the panel, away from the data
         for j, mouse in enumerate(mice):
+            at = 0.4 + 0.155 * j
             b.plot(
-                0.78,
-                0.97 - 0.08 * j,
+                at,
+                1.05,
                 mouse_marker(mouse),
                 color=OBSERVED_COLOR,
                 ms=7,
                 transform=b.transAxes,
+                clip_on=False,
             )
-            b.text(0.8, 0.97 - 0.08 * j, mouse, va="center", transform=b.transAxes)
+            b.text(at + 0.015, 1.05, mouse, va="center", transform=b.transAxes)
         b.text(0.99, 0.12, "observed", ha="right", transform=b.transAxes)
         b.text(
             0.99,
