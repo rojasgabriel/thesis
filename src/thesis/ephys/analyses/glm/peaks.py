@@ -149,9 +149,16 @@ def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndar
     to `end_ms`, so firing below the baseline after the peak does not count
     (the sum at `end_ms` would be too small and the time too early). The time
     is the first crossing of `fraction` of that value, linear inside the bin; NaN
-    without a positive sum. The size of the response cancels, so a pure
-    gain change gives the same time. The time between two fractions (0.25 and
-    0.75) is the duration of the response.
+    without a response. The size of the response cancels, so a pure gain change
+    gives the same time. The time between two fractions (0.25 and 0.75) is the
+    duration of the response.
+
+    No response: the largest value is not above 2 SD of the noise of the running
+    sum there, from the SD of the 1-ms bins before the flash. Without this limit
+    a noise bump gives a time near 0 ms; with it, about 7 % of empty traces still
+    get a time. Report the share of NaN draws with each interval: the draws that
+    are left are the larger and earlier ones. A unit with few spikes before the
+    flash has no useful noise estimate; select such units with a separate test.
 
     This replaces peak and half-rise times: with few flashes or a weak response,
     noise makes those late by up to 17 ms at equal timing (checked in
@@ -162,12 +169,16 @@ def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndar
     evoked = trace - trace[..., :zero].mean(-1, keepdims=True)
     total = np.cumsum(evoked[..., zero : zero + end_ms], axis=-1)
     total = np.concatenate([np.zeros((*total.shape[:-1], 1)), total], axis=-1)
-    goal = fraction * total.max(-1, keepdims=True)
+    peak, at = total.max(-1, keepdims=True), total.argmax(-1)[..., None]
+    # Noise of `at` summed bins minus `at` times the mean of `zero` bins.
+    noise = trace[..., :zero].std(-1, ddof=1, keepdims=True)
+    noise = noise * np.sqrt(at + at**2 / zero)
+    goal = fraction * peak
     k = np.maximum((total >= goal).argmax(-1), 1)[..., None]
     low, high = (np.take_along_axis(total, i, -1) for i in (k - 1, k))
     with np.errstate(invalid="ignore", divide="ignore"):
         time = k - 1 + (goal - low) / (high - low)
-    return np.where(goal > 0, time, np.nan)[..., 0]
+    return np.where((peak > 0) & (peak > 2 * noise), time, np.nan)[..., 0]
 
 
 def paired_flashes(trials) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
