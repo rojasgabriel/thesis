@@ -12,9 +12,9 @@ the trial, alone and x flash.
 Two measures of speed:
 - body speed at the flash: median displacement of tracked points on the mouse in
   the bottom view, -40 to 40 ms from the flash, pixels/s (`flash_video`, optical
-  flow). 21 sessions of 3 mice; GRB006 has no bottom view. The body is seen, the
+  flow). 3 sessions of 3 mice; GRB006 has no bottom view. The body is seen, the
   head is not.
-- movement time of the trial, center exit to side port entry: 30 sessions, 4 mice.
+- movement time of the trial, center exit to side port entry: 4 sessions, 4 mice.
   One value for each trial; a short time is a fast trial.
 Both are in log2 units, so a slope is the change for a speed two times higher.
 
@@ -27,10 +27,18 @@ Estimates:
 - slopes: response change for a doubling of speed, one slope for each period.
   The left - right difference of this fit is at the same speed.
 
-Measure: early response, +-5 ms around the post-exit peak; one half of the units
-sets the peak time, the other half is measured.
+Sessions: the main session of each mouse (`SESSIONS`).
+
+Measure: early response, the standard window peak (`flash_exit_approach.around`:
+raw mean over the 10-ms bins within 20 ms of the largest raw 10-ms bin, search
+20 to 120 ms after the flash); one half of the units sets the bin, the other half is
+measured. The response by speed in the figure (no model) takes the bin from all
+units and events. Flashes: gap before the flash >=160 ms; the printed check
+uses >=120 ms.
 Sampling unit: the mouse. Intervals of one mouse resample trials (`DRAWS`) and do
-the matching again each time.
+the matching again each time. Figure: each mouse is a light marker; the mean of
+the mice +- SEM between mice is shown where every mouse has the point (bins with
+>=8 flashes).
 """
 
 import json
@@ -43,14 +51,26 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr, t
 
-from thesis.ephys.analyses.glm.flash_exit_approach import STEPS, dummies, load
+from thesis.behavior.trials import SESSIONS
+from thesis.ephys.analyses.glm.flash_exit_approach import (
+    BUMP,
+    KEEP,
+    MIN_SLOTS,
+    all_mice,
+    around,
+    dummies,
+    kept,
+    load,
+    peak_at,
+)
 from thesis.ephys.analyses.glm.flash_turn_side import PERIODS, N, design, measures
 from thesis.plotting import (
     OBSERVED_COLOR,
     PERIOD_COLORS,
     REFERENCE_COLOR,
     SLIDE_STYLE,
-    mouse_marker,
+    label_panels,
+    mouse_points,
 )
 
 DRAWS = 1000
@@ -111,14 +131,9 @@ def analyze(events, halves, weights, side, rate, speed, draws, rng, models=MODEL
                 beta = [pinv @ h for h in pair]
                 steps = [b[: 2 * N].reshape(2, N, -1) for b in beta]
                 for a in (0, 1):
-                    got = measures(steps[a], steps[1 - a])[0][0]
-                    late = steps[a][:, PERIODS["post-exit"]].mean((0, 1))
-                    at = 55 + late[55:100].argmax()
-                    slope = (
-                        beta[1 - a][-2:, at - 5 : at + 6].mean(1)
-                        if m == "slopes"
-                        else [0, 0]
-                    )
+                    got = measures(steps[a], steps[1 - a])[0]
+                    at = peak_at(steps[a][:, PERIODS["post-exit"]].mean((0, 1)))
+                    slope = around(beta[1 - a][-2:], at) if m == "slopes" else [0, 0]
                     after = got[:, PERIODS["post-exit"]].mean(1)
                     out.append([got[:, PERIODS["in-port"]].mean(), *after, *slope])
             values[m].append(np.mean(out, 0))
@@ -134,8 +149,8 @@ def by_speed(events, whole, weights, speed, draws, rng):
         )
         for f in (1, 0)
     ]
-    at = 55 + (mean[0] - mean[1])[55:100].argmax()
-    y = whole[:, at - 5 : at + 6].mean(1)
+    at = peak_at(mean[0] - mean[1])
+    y = around(whole, at)
     ids = np.unique(events[:, 0] * 1e5 + events[:, 1], return_inverse=True)[1]
     ok = (speed >= SHOWN[0]) & (speed < SHOWN[-1])
     cell = (np.digitize(speed, SHOWN) - 1) * 4 + post * 2 + flash
@@ -182,9 +197,9 @@ def pose_check(f, speed):
 
 
 def mouse_job(args):
-    mouse, files = args
+    mouse, files, min_slots = args
     rng = np.random.default_rng(int(mouse[3:]))
-    events, whole, halves, weights = load(files, rng)
+    events, whole, halves, weights = load(files, rng, min_slots)
     side, rate, speed, fast, check = [], [], [], [], []
     for i, f in enumerate(files):
         number = events[events[:, 0] == i, 1]
@@ -193,12 +208,12 @@ def mouse_job(args):
         }
         s, r = np.array([lookup[int(n)] for n in number]).T
         duration = dict(np.load(f.parents[1] / "movetime" / f"{f.stem}.npy"))
-        e = np.load(f)["events"][:, 5]
+        e = np.load(f)["events"]
         one = read_speed(f)
         side.append(s)
         rate.append(r)
         fast.append([-np.log2(duration[n]) for n in number])
-        speed.append(one[(e >= STEPS[0]) & (e < STEPS[-1])])
+        speed.append(one[kept(e, min_slots)])
         check.append(pose_check(f, one))
     side, rate, speed, fast = map(np.concatenate, (side, rate, speed, fast))
     check = np.concatenate(check)
@@ -335,82 +350,70 @@ def report(done):
 def plot(root, done, df):
     orange, green = PERIOD_COLORS.values()
     video = [r for r in done if r[4] is not None]
+    mice = [r[0] for r in video]
+    ticks = np.arange(3, 10, 2)
     with plt.rc_context(SLIDE_STYLE):
-        fig = plt.figure(figsize=(15.5, 7.6))
-        grid = fig.add_gridspec(
-            2, 3, left=0.065, right=0.64, bottom=0.12, top=0.93, hspace=0.45, wspace=0.3
+        fig, axes = plt.subplots(2, 2, figsize=(11, 8))
+        fig.subplots_adjust(
+            left=0.1, right=0.98, bottom=0.1, top=0.95, hspace=0.45, wspace=0.35
         )
-        top = [fig.add_subplot(grid[0, i]) for i in range(3)]
-        low = [fig.add_subplot(grid[1, i]) for i in range(3)]
-        last = [fig.add_axes([0.72, y, 0.265, 0.327]) for y in (0.603, 0.12)]
-        for letter, ax in zip("abcdefgh", [*top, *low, *last]):
-            ax.text(
-                -0.2, 1.06, letter, transform=ax.transAxes, weight="bold", fontsize=17
+        label_panels(axes.flat, x=-0.2, y=1.04, size=17)
+        a, b, c, d = axes.flat
+        curves = np.array([r[3][0.5].to_numpy() for r in video])
+        x = TIMES[video[0][3].index] + 20
+        a.plot(x, curves.mean(0), color=OBSERVED_COLOR, lw=1.4)
+        mouse_points(a, x, curves, mice, OBSERVED_COLOR)
+        a.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        a.set(
+            xlabel="time from exit (ms)",
+            xlim=(-490, 370),
+            xticks=[-400, -200, 0, 200],
+            ylabel="body speed (pixels/s)\nmedian",
+        )
+        a.set_yticks(np.arange(3, 8), 2 ** np.arange(3, 8))
+        a.set_ylim(3, 7)
+        for j, (color, shift) in enumerate([(orange, -0.06), (green, 0.06)]):
+            values = np.array(
+                [np.where(r[4][1][j] >= 8, r[4][0][0, j], np.nan) for r in video]
             )
-        ticks = np.arange(3, 10, 2)
-        for i, (mouse, _, _, curve, (tuning, counts)) in enumerate(video):
-            marker = mouse_marker(mouse)
-            x = TIMES[curve.index] + 20
-            top[i].vlines(x, curve[0.25], curve[0.75], color=OBSERVED_COLOR, lw=1.3)
-            top[i].plot(x, curve[0.5], marker, color=OBSERVED_COLOR, ls="-", ms=5)
-            for j, color in enumerate([orange, green]):
-                ok = counts[j] >= 8
-                mid = SHOWN[:-1] + 0.5 + (0.06 if j else -0.06)
-                lo, hi = np.nanpercentile(tuning[1:, j], [2.5, 97.5], axis=0)
-                low[i].vlines(mid[ok], lo[ok], hi[ok], color=color, lw=1.2)
-                low[i].plot(
-                    mid[ok], tuning[0, j][ok], marker, color=color, ls="-", ms=7, lw=1.6
-                )
-            top[i].axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
-            low[i].axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-            top[i].set_title(mouse, fontsize=14)
-            top[i].set(
-                xlabel="time from exit (ms)",
-                xlim=(-490, 370),
-                xticks=[-400, -200, 0, 200],
+            values = all_mice(values)
+            mid = SHOWN[:-1] + 0.5 + shift
+            b.plot(mid, np.nanmean(values, 0), color=color, lw=1.4)
+            mouse_points(b, mid, values, mice, color)
+        b.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        b.set(
+            xlabel="body speed (pixels/s)",
+            xlim=(SHOWN[0], SHOWN[-1]),
+            ylabel="early response\n(÷ mean rate)",
+        )
+        b.set_xticks(ticks, 2**ticks)
+        for y, label, color in [(0.97, "in-port", orange), (0.87, "post-exit", green)]:
+            b.text(
+                0.97, y, label, color=color, va="top", ha="right", transform=b.transAxes
             )
-            top[i].set_yticks(ticks, 2**ticks)
-            low[i].set(xlabel="body speed (pixels/s)", xlim=(SHOWN[0], SHOWN[-1]))
-            low[i].set_xticks(ticks, 2**ticks)
-        for row in (top, low):
-            lims = np.array([ax.get_ylim() for ax in row])
-            for ax in row:
-                ax.set_ylim(lims[:, 0].min(), lims[:, 1].max())
-        top[0].set_ylabel("body speed (pixels/s)\nmedian, quartiles")
-        low[0].set_ylabel("early response\n(÷ mean rate)")
-        for y, label, color in [(0.97, "post-exit", green), (0.85, "in-port", orange)]:
-            low[0].text(
-                0.03, y, label, color=color, va="top", transform=low[0].transAxes
-            )
-        body = df[df.source == "body speed"]
-        for i, (mouse, *_) in enumerate(video):
-            g = (
-                body[(body.mouse == mouse) & (body.what == "increase")]
-                .set_index("model")
-                .loc[MODELS[:3]]
-            )
-            x = np.arange(3) + (i - 1) * 0.2
-            last[0].vlines(x, g.lo, g.hi, color=green, lw=1.3)
-            last[0].plot(x, g.value, mouse_marker(mouse), color=green, ms=9)
-        last[0].set(
+        body = df[(df.source == "body speed") & (df.what == "increase")]
+        values = body.pivot(index="mouse", columns="model", values="value").loc[
+            mice, MODELS[:3]
+        ]
+        mouse_points(c, np.arange(3), values, mice, green)
+        c.set(
             xlim=(-0.5, 2.5), ylabel="increase, post-exit\nminus in-port (÷ mean rate)"
         )
-        last[0].set_xticks(range(3), ["no speed", "matched\nspeed", "speed\nin fit"])
-        for j, (source, n) in enumerate([("body speed", 3), ("movement time", 4)]):
+        c.set_xticks(range(3), ["no speed", "matched\nspeed", "speed\nin fit"])
+        for j, source in enumerate(["body speed", "movement time"]):
+            g = df[df.source == source]
+            subjects = sorted(g.mouse.unique())
             for k, (what, color) in enumerate(
                 [("slope in-port", orange), ("slope post-exit", green)]
             ):
-                g = df[(df.source == source) & (df.what == what)]
-                x = 2.4 * j + k + (np.arange(n) - (n - 1) / 2) * 0.19
-                last[1].vlines(x, g.lo, g.hi, color=color, lw=1.3)
-                for a, r in zip(x, g.itertuples()):
-                    last[1].plot(a, r.value, mouse_marker(r.mouse), color=color, ms=8)
-        last[1].set(xlim=(-0.6, 4.0), ylabel="response change for\na doubling of speed")
-        last[1].set_xticks(
+                values = g[g.what == what].set_index("mouse").loc[subjects, "value"]
+                mouse_points(d, 2.4 * j + k, values, subjects, color)
+        d.set(xlim=(-0.6, 4.0), ylabel="response change for\na doubling of speed")
+        d.set_xticks(
             [0.5, 2.9],
             ["body speed\nat the flash", "speed of the trial\n(1 ÷ movement time)"],
         )
-        for ax in last:
+        for ax in (c, d):
             ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
         fig.savefig(root / "body_speed.svg", bbox_inches="tight")
         fig.savefig(root / "body_speed.png", bbox_inches="tight", dpi=130)
@@ -435,7 +438,7 @@ def synthetic(seed):
     base = 1 + speed[:, None] / 5 * np.exp(
         -((exit_ms[:, None] + time - 40) ** 2) / 3000
     )
-    bump = np.exp(-((time - 30) ** 2) / 50)
+    bump = BUMP
     out = []
     for size in (0.3 + 0.6 * post, 0.3 * (speed - 3)):
         y = base + (flash * size)[:, None] * bump
@@ -458,26 +461,27 @@ def demo(pool):
         " only speed matters:",
         speed.tolist(),
     )
-    # The mean over 11 ms keeps 0.86 of the peak.
-    assert (np.abs(period - 0.86 * np.array([0.6, 0.6, 0.6, 0, 0])) < 0.06).all()
+    # The window keeps `KEEP` of the bump peak.
+    assert (np.abs(period - KEEP * np.array([0.6, 0.6, 0.6, 0, 0])) < 0.06).all()
     assert (
-        speed[0] > 0.3
+        speed[0] > 0.35 * KEEP
         and np.abs(speed[1:3]).max() < 0.06
-        and np.abs(speed[3:] - 0.86 * 0.3).max() < 0.04
+        and np.abs(speed[3:] - KEEP * 0.3).max() < 0.04
     )
 
 
 def run(root):
-    files = sorted((root / "sessions").glob("GRB*.npz"))
+    files = [root / "sessions" / f"{s}.npz" for s in SESSIONS]
     mice = sorted({f.stem[:6] for f in files})
     with Pool(4) as pool:
         demo(pool)
-        done = pool.map(
-            mouse_job, [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        )
-    df = report(done)
-    df.to_csv(root / "body_speed.csv", index=False)
-    plot(root, done, df)
+        jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS) for j in jobs])
+        df = report(done)
+        df.to_csv(root / "body_speed.csv", index=False)
+        plot(root, done, df)
+        print("\ncheck: gaps >=120 ms (the earlier rule)")
+        report(pool.map(mouse_job, [(*j, 3) for j in jobs]))
 
 
 if __name__ == "__main__":
