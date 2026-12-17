@@ -288,19 +288,11 @@ def plot(root, done, df):
         axes[0].text(
             0.98,
             0.98,
-            "left turn: solid\nright turn: dotted",
+            "left turn: solid, filled\nright turn: dotted, open",
             color=green,
             va="top",
             ha="right",
             transform=axes[0].transAxes,
-            fontsize=13,
-        )
-        axes[1].text(
-            0.02,
-            0.03,
-            "left turn: filled\nright turn: open",
-            va="bottom",
-            transform=axes[1].transAxes,
             fontsize=13,
         )
         fig.savefig(root / "turn_side.svg", bbox_inches="tight")

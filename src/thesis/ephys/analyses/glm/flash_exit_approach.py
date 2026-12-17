@@ -312,7 +312,7 @@ def plot(root, done, df):
             [("observed", OBSERVED_COLOR), ("same time in trial", ADJUSTED_COLOR)]
         ):
             ax.text(
-                0.02,
+                0.08,
                 0.03 + 0.09 * k,
                 label,
                 color=color,
