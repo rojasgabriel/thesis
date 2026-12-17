@@ -4,8 +4,11 @@ Every comparison of flash responses (in port against after exit, one gap against
 another) uses this measure:
 
 - the trial-mean rate around the flashes of a condition, in `PSTH_BIN_MS` bins;
-- the baseline is the rate of the reference condition (the first of the pair)
-  from `BASELINE_MS`, and the same baseline is taken from both conditions;
+- the baseline is the pre-stimulus rate of each unit, the mean from -40 to 0
+  ms before the first flash of the trial (`prestim_rate`), and the same
+  baseline is taken from every condition (Gabriel, 2026-12-17: the default
+  for every analysis). The rate of the reference condition (the first of the
+  pair) in `BASELINE_MS` before each flash is only a named check;
 - the peak (`window_peak`) is the mean baseline-corrected rate over the bins
   within `PEAK_HALF_MS` of the largest bin with a center in `PEAK_MS`, found
   in each condition apart (spikes/s). Since 2026-11-15 every analysis uses
@@ -120,10 +123,16 @@ def window_peak(
     return (binned * near).sum(-1) / near.sum(-1)
 
 
-def window_peaks(trace: np.ndarray, latency: np.ndarray | None = None) -> np.ndarray:
+def window_peaks(
+    trace: np.ndarray,
+    latency: np.ndarray | None = None,
+    baseline: float | None = None,
+) -> np.ndarray:
     """Return the window peak of each condition; trace is (condition, 1-ms bin), spikes/s.
 
-    The baseline comes from the first condition and is taken from all. `latency`
+    `baseline` (same unit as `trace`) is taken from all conditions: give the
+    pre-stimulus rate (`prestim_rate`). Without it the baseline is the first
+    condition in `BASELINE_MS` before the flash (a check only). `latency`
     (same shape, default `trace`) gives the window of each condition: give
     the observed trace to measure a model trace in the observed window.
     """
@@ -134,18 +143,32 @@ def window_peaks(trace: np.ndarray, latency: np.ndarray | None = None) -> np.nda
         else latency.reshape(binned.shape[0], -1, PSTH_BIN_MS).mean(-1)
     )
     centers = LAGS_MS.reshape(-1, PSTH_BIN_MS).mean(-1) + 0.5
-    baseline = binned[
-        0, (centers >= BASELINE_MS[0]) & (centers < BASELINE_MS[1])
-    ].mean()
+    if baseline is None:
+        baseline = binned[
+            0, (centers >= BASELINE_MS[0]) & (centers < BASELINE_MS[1])
+        ].mean()
     return window_peak(binned, centers, source) - baseline
 
 
-def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndarray:
+def evoked_time(
+    trace: np.ndarray,
+    fraction: float,
+    end_ms: int = 80,
+    baseline: np.ndarray | float | None = None,
+) -> np.ndarray:
     """Return the time (ms) when `fraction` of the evoked spikes have arrived.
 
     `trace` (..., ms) is raw firing in 1-ms bins from `BASELINE_MS[0]`, never
-    smoothed. Its mean before the flash is subtracted and the rest is summed from
-    the flash on. The evoked spikes are the largest value of this running sum up
+    smoothed. `baseline` (broadcasts against `trace[..., :1]`, same unit) is
+    subtracted and the rest is summed from the flash on. Give the pre-stimulus
+    rate (`prestim_rate`), the default of every analysis. Without it the mean
+    of `trace` before the flash is used: report that as the check "40 ms before
+    each flash". With the pre-stimulus baseline a firing level before the flash
+    that differs from it adds to the sum: a higher level makes the time early,
+    a lower level makes it late or NaN, so the time mixes the level with the
+    response. Report next to it the time with the 40 ms before each flash and
+    the time of flash minus empty slot (`baseline=0`: the shared baseline
+    cancels). The evoked spikes are the largest value of this running sum up
     to `end_ms`, so firing below the baseline after the peak does not count
     (the sum at `end_ms` would be too small and the time too early). The time
     is the first crossing of `fraction` of that value, linear inside the bin; NaN
@@ -166,7 +189,9 @@ def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndar
     """
     zero = -BASELINE_MS[0]
     trace = np.asarray(trace, dtype=float)
-    evoked = trace - trace[..., :zero].mean(-1, keepdims=True)
+    if baseline is None:
+        baseline = trace[..., :zero].mean(-1, keepdims=True)
+    evoked = trace - np.asarray(baseline, dtype=float)
     total = np.cumsum(evoked[..., zero : zero + end_ms], axis=-1)
     total = np.concatenate([np.zeros((*total.shape[:-1], 1)), total], axis=-1)
     peak, at = total.max(-1, keepdims=True), total.argmax(-1)[..., None]
@@ -179,6 +204,23 @@ def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndar
     with np.errstate(invalid="ignore", divide="ignore"):
         time = k - 1 + (goal - low) / (high - low)
     return np.where((peak > 0) & (peak > 2 * noise), time, np.nan)[..., 0]
+
+
+def prestim_rate(path: Path, trials=None) -> np.ndarray:
+    """Return the pre-stimulus rate of each unit, ÷ its mean rate.
+
+    `path` is a file of the pre-stimulus rates: `prestim` (unit, trial) is the
+    firing from -40 to 0 ms before the first flash of the trial ÷ the mean rate
+    of the unit, in the unit order of the session file, with `prestim_trial`
+    (trial numbers), `n_trials` and `unit_ids`. The rate is the mean over the
+    trials (`trials`: trial numbers to use; default all). Multiply by the mean
+    rate for spikes/s.
+    """
+    data = np.load(path)
+    rates = data["prestim"]
+    if trials is not None:
+        rates = rates[:, np.isin(data["prestim_trial"], trials)]
+    return rates.mean(1)
 
 
 def paired_flashes(trials) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
