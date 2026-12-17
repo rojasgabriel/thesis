@@ -1,27 +1,30 @@
-"""Is the early post-exit flash peak an artifact of overlap or of the fit?
+"""Is the early post-exit flash peak an artifact of overlapping flashes?
 
-Comparison: shape of the flash response for flashes before and after center
-exit, as the early-minus-late index (20-40 ms minus 60-80 ms after onset).
-Data: exit_flash.jsonl (10 ms, model) and exit_flash_1ms.jsonl.gz (the same
-extraction with 1 ms EDGES, isolated flashes), all 30 sessions, stable units of both signs >=2 Hz,
-normalized to the unit mean and averaged over units. Flash times are measured
-pulses on the ephys clock.
+Averages only: no regression and no model.
 
-Isolated flashes (no model): train-first flashes are excluded. The gaps to
-the flash before and to the flash after are >=GAP ms, so the 60-80 ms peak of
-a neighbor cannot fall in the window. In-port flashes are at -560 to -120 ms
-from exit (response ends before exit), post-exit flashes at 0 to +180 ms.
+Comparison: flashes before and after the center exit that have no neighbor, by
+the early-minus-late index (20-40 ms minus 60-80 ms after onset, means of raw 1 ms
+counts). The plotted traces are smoothed (5 ms), the index is not. There is no
+timing measure: after this baseline the post-exit trace goes below zero, so the
+fraction of evoked spikes is not defined. The isolated flashes of
+flash_exit_matched, with the pre-flash baseline, give the timing.
+Data: exit_flash_1ms.jsonl.gz (the extraction of exit_flash with 1 ms EDGES),
+only the analyzed session of each mouse (`SESSIONS`); stable units of both signs
+>=2 Hz, normalized to the unit mean and averaged over units. Flash times are
+measured pulses on the ephys clock.
+
+Isolated flashes: train-first flashes are excluded. The gaps to the flash before
+and to the flash after are >=GAP ms, so the 60-80 ms peak of a neighbor cannot
+fall in the window. In-port flashes are at -480 to -120 ms from exit (response
+ends before exit), post-exit flashes at 0 to 160 ms.
 Baseline: for each flash, subtract the mean of trials of the same session with
 no flash within GAP ms of that same time from exit. This removes exit-locked
-firing. A check gives both periods the same mix of gaps before the flash
-(flashes pooled over the sessions of a mouse). Bins after the choice are excluded. Negative control: the late half
-minus the early half of the in-port flashes.
+firing. A check gives both periods the same mix of gaps before the flash. Bins
+after the choice are excluded. Negative control: the late half minus the early
+half of the in-port flashes.
 
-Simulated null (model): additive fit (one kernel for both periods) plus
-residuals shuffled between whole trials, then the exit_models fit.
-
-Sampling unit: the mouse (sessions averaged within mouse). Intervals per mouse
-resample trials within session.
+Sampling unit: the mouse; the figure shows the mean and the SEM between mice.
+The printed intervals of one mouse resample its trials.
 """
 
 import gzip
@@ -30,22 +33,19 @@ from pathlib import Path
 
 import numpy as np
 
-from thesis.ephys.analyses.glm.exit_models import USE, design, fit_session
+from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm.flash_speed import summary
-from thesis.plotting import PERIOD_COLORS, mouse_marker
+from thesis.plotting import PERIOD_COLORS
 
 ROOT = Path("results")
 LAGS = np.arange(-20, 120)  # 1 ms bins
 PORT, EXIT = PERIOD_COLORS.values()
 GAPS = (100, 140)  # flashes are on a 40 ms grid: gaps of >=120 and >=160 ms
 PERIODS = dict(
-    port=(-560, -120),
-    exit=(0, 180),
-    port_first=(-560, -340),
-    port_second=(-340, -120),
-    exit_0_60=(0, 60),
-    exit_60_120=(60, 120),
-    exit_120_180=(120, 180),
+    port=(-480, -120),
+    exit=(0, 160),
+    port_first=(-480, -300),
+    port_second=(-300, -120),
 )
 
 
@@ -109,39 +109,24 @@ def matched(a, b):
 
 
 def rise_time(curve):
-    """First time after onset at half of the largest 0-60 ms response."""
+    """First time after onset at half of the largest 0-60 ms response.
+
+    Only exit_replay imports it. Do not use it for new work: it depends on the
+    smoothing. Use `peaks.evoked_time`.
+    """
     k = np.ones(5) / 5
     smooth = np.apply_along_axis(np.convolve, -1, np.asarray(curve), k, "same")
     post = smooth[..., (LAGS >= 0) & (LAGS < 60)]
     return (post >= post.max(-1, keepdims=True) / 2).argmax(-1)
 
 
-def null_rates(trials, y, rng):
-    """Simulate identical in-port and post-exit kernels, real trial noise."""
-    x, _ = design(trials, 20, [50])
-    keep = np.r_[0 : 3 * 10, x.shape[2] - 2, x.shape[2] - 1]
-    x = x[:, :, keep]
-    z = np.asarray(y)[:, USE]
-    xm, zm = x.mean(0), z.mean(0)
-    a = (x - xm).reshape(-1, x.shape[2])
-    beta = np.linalg.solve(a.T @ a + 10 * np.eye(a.shape[1]), a.T @ (z - zm).ravel())
-    fit = zm + (x - xm) @ beta
-    out = np.asarray(y).copy()
-    out[:, USE] = fit + (z - fit)[rng.permutation(len(z))]
-    return out
-
-
-def main(n_boot=2000, n_null=40):
-    data = list(map(json.loads, (ROOT / "exit_flash.jsonl").read_text().splitlines()))
+def main(n_boot=2000):
     with gzip.open(ROOT / "exit_flash_1ms.jsonl.gz", "rt") as file:
-        fine = list(map(json.loads, file))
-    for a, b in zip(data, fine, strict=True):
-        assert a[:3] == b[:3]
-        binned = 10 * np.reshape(b[3], (len(b[2]), -1, 10)).mean(2)
-        np.testing.assert_allclose(binned, a[3], atol=1e-6)
-    mice = sorted({r[0] for r in data})
+        fine = [r for r in map(json.loads, file) if f"{r[0]}_{r[1]}" in SESSIONS]
+    assert len(fine) == len(SESSIONS)
+    mice = sorted({r[0] for r in fine})
     rng = np.random.default_rng(417)
-    report = dict(mice=mice, lags=LAGS.tolist(), isolated={}, null={})
+    report = dict(mice=mice, lags=LAGS.tolist(), isolated={})
     for gap in GAPS:
         curves = {m: {p: [] for p in PERIODS} for m in mice}
         counts = {m: {p: [] for p in PERIODS} for m in mice}
@@ -151,7 +136,10 @@ def main(n_boot=2000, n_null=40):
         for m, _, trials, y in fine:
             onset, trial, before, resp = isolated(trials, y, gap)
             slot = np.minimum(np.rint(before / 40), 9)
-            for p, k in (("port", onset < 0), ("exit", onset >= 0)):
+            for p, k in (
+                ("port", (onset >= -480) & (onset < 0)),
+                ("exit", (onset >= 0) & (onset < 160)),
+            ):
                 pool[m][p].extend(zip(slot[k], resp[k], strict=True))
             w = np.array(
                 [
@@ -182,18 +170,7 @@ def main(n_boot=2000, n_null=40):
             curve_ci={
                 p: np.percentile(v, [2.5, 97.5], 1).tolist() for p, v in bs.items()
             },
-            rise_ms={p: rise_time(v).tolist() for p, v in mean.items()},
-            rise_ci={
-                p: np.percentile(rise_time(v), [2.5, 97.5], 1).T.tolist()
-                for p, v in bs.items()
-            },
             shift=summary(shift.tolist()),
-            rise_change=summary(
-                (rise_time(mean["exit"]) - rise_time(mean["port"])).tolist()
-            ),
-            rise_change_ci=np.percentile(
-                rise_time(bs["exit"]) - rise_time(bs["port"]), [2.5, 97.5], 1
-            ).T.tolist(),
             control_ci=np.percentile(
                 index(bs["port_second"]) - index(bs["port_first"]), [2.5, 97.5], 1
             ).T.tolist(),
@@ -203,35 +180,11 @@ def main(n_boot=2000, n_null=40):
             gap_matched=summary(
                 [index(matched(pool[m]["exit"], pool[m]["port"])) for m in mice]
             ),
-            by_time={
-                p: summary((index(mean[p]) - index(mean["port"])).tolist())
-                for p in PERIODS
-                if p.startswith("exit_")
-            },
             control=summary(
                 (index(mean["port_second"]) - index(mean["port_first"])).tolist()
             ),
         )
 
-    def kernels(rates):
-        out = [
-            fit_session(m, d, t, r)["kernel"]
-            for (m, d, t, _), r in zip(data, rates, strict=True)
-        ]
-        return np.array(
-            [np.mean([k for k, r in zip(out, data) if r[0] == m], 0) for m in mice]
-        )
-
-    # Kernels have 20 ms bins: bin 1 is 20-40 ms and bin 3 is 60-80 ms.
-    real = kernels([r[3] for r in data])
-    real = real[:, 1] - real[:, 3]
-    null = [
-        kernels([null_rates(t, y, rng) for _, _, t, y in data]) for _ in range(n_null)
-    ]
-    null = np.array(null)[:, :, 1] - np.array(null)[:, :, 3]
-    report["null"] = dict(
-        model=summary(real.tolist()), simulated=null.tolist(), n=n_null
-    )
     (ROOT / "exit_controls.json").write_text(
         json.dumps(report, default=lambda v: np.asarray(v).tolist())
     )
@@ -246,7 +199,7 @@ def show(report):
             gap,
             {m: {p: sum(c) for p, c in v.items()} for m, v in r["counts"].items()},
         )
-        for k in ("shift", "early", "late", "control", "rise_change", "gap_matched"):
+        for k in ("shift", "early", "late", "control", "gap_matched"):
             print(
                 "  ",
                 k,
@@ -255,119 +208,51 @@ def show(report):
                 np.round(r[k]["ci"], 3),
                 round(r[k]["p"], 4),
             )
-        for p, v in r["by_time"].items():
-            print("  ", p, np.round(v["mice"], 3), round(v["p"], 4))
         print("   shift ci", np.round(r["shift_ci"], 3).tolist())
         for p in ("port", "exit"):
-            print("  ", p, "rise", r["rise_ms"][p], r["rise_ci"][p])
             print(np.round(np.reshape(r["curves"][p], (4, -1, 5)).mean(2), 2))
-    null = np.array(report["null"]["simulated"])
-    print("model", np.round(report["null"]["model"]["mice"], 3))
-    print("null 95%", np.percentile(null, [2.5, 97.5], 0).round(3).tolist())
 
 
 def plot(report):
+    """Plot means of the mice; every error is the SEM between mice."""
     import matplotlib.pyplot as plt
 
+    from thesis.ephys.analyses.glm.flash_exit_matched import (
+        across,
+        figure,
+        label,
+        mouse_means,
+    )
     from thesis.plotting import (
         OBSERVED_COLOR,
         REFERENCE_COLOR,
         SLIDE_STYLE,
-        label_panels,
         save_figure,
     )
 
-    colors = dict(port=PORT, exit=EXIT)
     res, wide = report["isolated"]["100"], report["isolated"]["140"]
-    smooth = np.ones(5) / 5
-
-    def points(ax, x, values, ci, color):
-        for j, (m, v) in enumerate(zip(report["mice"], values, strict=True)):
-            at = x + (j - 1.5) * 0.15
-            if ci is not None:
-                ax.vlines(at, *ci[j], color=color, lw=1.5)
-            ax.plot(at, v, mouse_marker(m), mfc="white", mec=color, mew=1.6, ms=8)
-
+    mice = report["mice"]
     with plt.rc_context(SLIDE_STYLE):
-        fig = plt.figure(figsize=(13, 7.8))
-        top = fig.add_gridspec(1, 4, top=0.94, bottom=0.6, left=0.07, right=0.99)
-        low = fig.add_gridspec(
-            1,
-            3,
-            top=0.42,
-            bottom=0.1,
-            left=0.07,
-            right=0.99,
-            wspace=0.45,
-            width_ratios=[1, 1.5, 1.1],
-        )
-        traces = top.subplots(sharex=True, sharey=True)
-        for j, (ax, mouse) in enumerate(zip(traces, report["mice"], strict=True)):
-            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
-            for p, color in colors.items():
-                y, lo, hi = (
-                    np.convolve(v, smooth, "same")[2:-2]
-                    for v in (res["curves"][p][j], *np.array(res["curve_ci"][p])[:, j])
-                )
-                ax.fill_between(LAGS[2:-2], lo, hi, color=color, alpha=0.2, lw=0)
-                ax.plot(LAGS[2:-2], y, color=color, lw=2.2)
-            ax.set_title(mouse, pad=8)
-            ax.set(xlim=(-20, 120), xticks=[0, 50, 100], xlabel="time from flash (ms)")
-        traces[0].set_ylabel("firing above no-flash\ntrials (÷ mean rate)")
-        for k, (label, color) in enumerate(
-            zip(["in-port", "post-exit"], colors.values())
+        fig, (a, c) = figure(2, (9.5, 4.3), left=0.1, wspace=0.42)
+        for i, (p, name, color) in enumerate(
+            [("port", "in-port", PORT), ("exit", "post-exit", EXIT)]
         ):
-            traces[0].text(
-                0.97,
-                0.97 - 0.12 * k,
-                label,
-                color=color,
-                ha="right",
-                va="top",
-                transform=traces[0].transAxes,
-            )
-        b, c, d = low.subplots()
-        for j in range(4):
-            b.plot(
-                np.arange(2) + (j - 1.5) * 0.15,
-                [res["rise_ms"][p][j] for p in colors],
-                color=REFERENCE_COLOR,
-                lw=0.9,
-                zorder=0,
-            )
-        for x, (p, color) in enumerate(colors.items()):
-            points(b, x, res["rise_ms"][p], res["rise_ci"][p], color)
-        b.set_xticks([0, 1], ["in-port", "post-exit"])
-        b.set(
-            xlim=(-0.45, 1.45), ylim=(0, None), ylabel="time to half of the peak (ms)"
-        )
-        for ax in (c, d):
-            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-        points(c, 0, res["control"]["mice"], res["control_ci"], OBSERVED_COLOR)
-        points(c, 1, res["shift"]["mice"], res["shift_ci"], OBSERVED_COLOR)
-        points(c, 2, wide["shift"]["mice"], wide["shift_ci"], OBSERVED_COLOR)
-        c.set_xticks(
-            range(3),
-            [
-                "late minus early\nin-port flashes",
-                "post-exit\nminus in-port",
-                "the same,\ngaps ≥ 160 ms",
-            ],
-        )
+            y = [np.convolve(v, np.ones(5) / 5, "same")[2:-2] for v in res["curves"][p]]
+            across(a, LAGS[2:-2] + 0.5, y, color)
+            label(a, name, 0.98 - 0.09 * i, color, 0.98, "right")
+        a.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        a.set(xlim=(-20, 110), xticks=[0, 50, 100], xlabel="time from flash (ms)")
+        a.set_ylabel("firing minus trials with no\nflash at that time (÷ mean rate)")
+        for i, r in enumerate([res["control"], res["shift"], wide["shift"]]):
+            mouse_means(c, i, mice, r["mice"], OBSERVED_COLOR)
         c.set(
-            xlim=(-0.45, 2.45),
+            xlim=(-0.5, 2.5),
             ylabel="change of early minus late\nresponse (÷ mean rate)",
         )
-        null = np.array(report["null"]["simulated"])
-        points(d, 0, null.mean(0), np.percentile(null, [2.5, 97.5], 0).T, "0.5")
-        points(d, 1, report["null"]["model"]["mice"], None, OBSERVED_COLOR)
-        d.set_xticks([0, 1], ["simulated,\none kernel", "recorded"])
-        d.set(
-            xlim=(-0.45, 1.45),
-            ylabel="change of early minus late\nkernel (÷ mean rate)",
+        c.set_xticks(
+            range(3),
+            ["late - early\nin-port", "post-exit -\nin-port", "same, gaps\n≥160 ms"],
         )
-        label_panels([traces[0], b, c, d], x=-0.27, y=1.04, size=17)
         save_figure(fig, Path("figures/exit_controls"))
 
 

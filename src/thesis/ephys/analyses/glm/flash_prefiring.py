@@ -4,13 +4,14 @@ Firing before a flash is higher after the center exit. This compares post-exit
 and in-port flashes that have the same pre-flash firing, and asks whether the
 response adds to that firing or scales with it.
 
-Data: `sessions/*.npz` in the directory given as argument, extracted on
-Hodgkin by the `extract.py` saved there: 30 visual discrimination sessions,
-units >=2 spikes/s, nonfirst flashes with a gap of >=120 ms, complete -40 to
-120 ms windows before the response entry, no in-port window across the exit.
-Firing is divided by the mean rate of each unit.
+Data: `sessions/*.npz` in the directory given as argument, only the analyzed
+session of each mouse (`SESSIONS`), units >=2 spikes/s. Flashes: the set of
+flash_exit_matched (nonfirst, gap of >=160 ms, -480 to -40 ms and 0 to 160 ms
+from the exit, complete -40 to 120 ms window before the response entry). Firing
+is divided by the mean rate of each unit.
 
-Matching, inside each session and gap class (120, 160, 200-240, >=280 ms):
+Matching, inside each session and gap class (160, 200-240, >=280 ms). "all gaps"
+also keeps 120 ms gaps (a printed check):
 - The units are split at random into halves A and B. A sets the match and B
   gives the response, because a match on noisy firing that is then subtracted
   from the response makes the post-exit response look larger.
@@ -23,15 +24,20 @@ Matching, inside each session and gap class (120, 160, 200-240, >=280 ms):
 "Not matched" takes random pairs of the same session and gap class instead.
 
 Measures (post-exit minus in-port; response window 15-70 ms):
-- rise: mean evoked firing. peak: +-5 ms around the peak time found in A.
-- unit size: RMS evoked response of single units, from two halves of trials.
+- rise: mean evoked firing. size: the usual measure, mean evoked firing within
+  20 ms of its largest 10 ms bin (`peaks.window_peak`, search from 20 ms).
+- 25% time: when 25% of the evoked spikes up to 80 ms have arrived
+  (`peaks.evoked_time`, raw 1 ms bins), after the empty-slot subtraction, and
+  without it ("flash only"). Plotted traces are smoothed, measures are not.
+- unit size: RMS evoked response of single units in 5 ms count bins, from two
+  halves of trials.
 - slope: change of the evoked rise for each unit of pre-flash firing, inside a
   period; pre-flash firing of A is the instrument for B. 0 means that the
   response adds. Rise / pre-flash firing is the value for full scaling, but
   firing drifts back within the window, so true scaling gives about half of it
   in the synthetic data of `demo`.
-Sampling unit: the mouse (unit-flash pairs have equal weight inside a mouse).
-Intervals of one mouse resample the trials of each session (`DRAWS`).
+Sampling unit: the mouse; the figure shows the mean and the SEM between mice.
+The printed intervals of one mouse resample its trials (`DRAWS`).
 """
 
 import sys
@@ -46,7 +52,16 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import t
 
-from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
+from thesis.behavior.trials import SESSIONS
+from thesis.ephys.analyses.glm.flash_exit_matched import (
+    BIN_MS,
+    across,
+    figure,
+    mouse_means,
+)
+from thesis.ephys.analyses.glm.flash_exit_matched import label as write
+from thesis.ephys.analyses.glm.peaks import evoked_time, window_peak
+from thesis.plotting import OBSERVED_COLOR, PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE
 
 CALIPER = 0.05
 SPLITS = 40
@@ -55,7 +70,12 @@ DRAW_SPLITS = 3
 WINDOW = slice(55, 110)
 # isolated: no other flash for 80 ms. same time: a flash and its empty slot are
 # at most 40 ms apart in time from the exit, so exit-locked firing cancels.
-ANALYSES = {"main": {}, "isolated": {"isolated": True}, "same time": {"near_ms": 40}}
+ANALYSES = {
+    "main": {},
+    "isolated": {"isolated": True},
+    "same time": {"near_ms": 40},
+    "all gaps": {"min_slots": 3},
+}
 CONDITIONS = ["not matched", "matched"]
 
 
@@ -143,7 +163,7 @@ def one_split(z, trial, after, gap, flash, exit_ms, rng, near_ms=None):
                         np.ix_(halves[b], m[1])
                     ].mean(1)
                     r -= r[:, :40].mean(1, keepdims=True)
-                    parts.append(gaussian_filter1d(r, 2, axis=1)[:, WINDOW])
+                    parts.append(r[:, WINDOW].reshape(len(r), -1, 5).mean(-1))
                 if len(parts) == 2:
                     power[s, c, j] = (parts[0] * parts[1]).mean() * len(f)
     return traces, power, count, slopes
@@ -178,33 +198,39 @@ def combine(sessions, rows):
     traces = traces / count[..., None, None, None]
     based = traces - traces[..., :40].mean(-1, keepdims=True)
     evoked = based[..., [0, 2], :] - based[..., [1, 3], :]
-    smooth = gaussian_filter1d(evoked[..., 1, :], 3, axis=-1)[..., WINDOW]
-    at = 55 + smooth.argmax(-1)
-    near = np.arange(160) - at[..., None]
-    peak = np.where(np.abs(near) <= 5, evoked[..., 0, :], 0).sum(-1) / 11
+    trace = evoked[..., 0, :].mean((0, 1))
+    size = window_peak(
+        trace.reshape(*trace.shape[:-1], -1, 10).mean(-1), BIN_MS, start_ms=20
+    )
     ratio = slopes[..., 0].sum((0, 1)) / slopes[..., 1].sum((0, 1))
     result = {
         "pre": traces[..., 0, :40].mean(-1).mean((0, 1)),
         "rise, no empty-slot control": based[..., 0, WINDOW].mean(-1).mean((0, 1)),
         "rise": evoked[..., 0, WINDOW].mean(-1).mean((0, 1)),
-        "peak": peak.mean((0, 1)),
+        "size": size,
+        **{f"{f}% time": evoked_time(trace, f / 100) for f in (10, 25, 50, 75)},
+        "25% time up to 50 ms": evoked_time(trace, 0.25, 50),
+        "25% time, flash only": evoked_time(based[..., 0, :].mean((0, 1)), 0.25),
         "unit size": np.sqrt(np.maximum((power / count[..., None]).mean((0, 1)), 0)),
     }
-    return result, ratio[:, 1] - ratio[:, 0], evoked[..., 0, :].mean((0, 1))
+    return result, ratio[:, 1] - ratio[:, 0], trace
 
 
-def load(f):
+def load(f, min_slots=4):
     d = np.load(f)
     z = (
         d["spikes"].astype(np.float32)
         * 1000
         / d["rate"][:, None, None].astype(np.float32)
     )
-    return z, d["events"]
+    ms = d["events"][:, 5]
+    keep = ((ms >= -480) & (ms < -40)) | ((ms >= 0) & (ms < 160))
+    keep &= d["events"][:, 2] >= min_slots  # gap in 40 ms slots
+    return z[:, keep], d["events"][keep]
 
 
-def job(f, isolated=False, draws=DRAWS, near_ms=None):
-    z, events = load(f)
+def job(f, isolated=False, draws=DRAWS, near_ms=None, min_slots=4):
+    z, events = load(f, min_slots)
     if isolated:
         keep = events[:, 4] >= 79
         z, events = z[:, keep], events[keep]
@@ -216,7 +242,7 @@ def job(f, isolated=False, draws=DRAWS, near_ms=None):
 
 
 def run(root, workers=8):
-    files = sorted((root / "sessions").glob("GRB*.npz"))
+    files = [root / "sessions" / f"{s}.npz" for s in sorted(SESSIONS)]
     rows, slope_rows, curves = [], [], {}
     for label, options in ANALYSES.items():
         draws = DRAWS if label == "main" else 0
@@ -254,6 +280,7 @@ def run(root, workers=8):
                             lo,
                             hi,
                             pairs[c],
+                            np.isnan(delta).mean() if boot else np.nan,
                         ]
                     )
             for j, period in enumerate(["in-port", "post-exit"]):
@@ -268,18 +295,19 @@ def run(root, workers=8):
                 curves[mouse] = np.array([main[2], *(b[2] for b in boot)])
     table = pd.DataFrame(
         rows,
-        columns="analysis mouse condition metric in_port post_exit difference lo hi pairs".split(),
+        columns="analysis mouse condition metric in_port post_exit difference lo hi pairs undefined".split(),
     )
     slopes = pd.DataFrame(
         slope_rows, columns="analysis mouse period slope lo hi scaling".split()
     )
-    table.to_csv(root / "matched.csv", index=False)
-    slopes.to_csv(root / "slopes.csv", index=False)
+    table.to_csv(root / "prefiring.csv", index=False)
+    slopes.to_csv(root / "prefiring_slopes.csv", index=False)
     np.savez_compressed(root / "curves.npz", **curves)
     return table, slopes
 
 
 def interval(d):
+    d = d.dropna()
     return np.round([d.mean(), *t.interval(0.95, len(d) - 1, d.mean(), d.sem())], 3)
 
 
@@ -291,7 +319,7 @@ def report(table, slopes):
             f"\n{analysis} | {metric} | {condition}: mean [95% t], 4 mice",
             interval(g.difference),
         )
-        print(g.iloc[:, [1, 4, 5, 6, 7, 8, 9]].round(3).to_string(index=False))
+        print(g.iloc[:, [1, 4, 5, 6, 7, 8, 9, 10]].round(3).to_string(index=False))
     print("\n", slopes.round(3).to_string(index=False))
     for (analysis, period), g in slopes.groupby(["analysis", "period"]):
         print(
@@ -304,113 +332,33 @@ def report(table, slopes):
         )
 
 
-def plot(root, table, slopes):
+def plot(root, table):
+    """Plot means of the mice; every error is the SEM between mice."""
     table = table[table.analysis == "main"]
-    slopes = slopes[slopes.analysis == "main"]
     curves = np.load(root / "curves.npz")
-    colors = list(PERIOD_COLORS.values())
-    mice = list(table.mouse.unique())
-    x = np.arange(-40, 120)
     with plt.rc_context(SLIDE_STYLE):
-        fig, axes = plt.subplots(2, 4, figsize=(14, 7.4))
-        fig.subplots_adjust(
-            left=0.085, right=0.987, bottom=0.12, top=0.93, hspace=0.6, wspace=0.34
-        )
-        for i, ax in enumerate(axes.flat):
-            ax.text(
-                -0.18,
-                1.08,
-                "abcdefgh"[i],
-                transform=ax.transAxes,
-                weight="bold",
-                fontsize=17,
-            )
-        for i, (ax, mouse) in enumerate(zip(axes[0], mice)):
-            ax.set_title(mouse, fontsize=14)
-            ax.axhline(0, c=REFERENCE_COLOR, lw=1)
-            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1)
-            smooth = gaussian_filter1d(curves[mouse][:, 1], 3, axis=-1)
-            for j, color in enumerate(colors):
-                lo, hi = np.percentile(smooth[1:, j], [2.5, 97.5], axis=0)
-                ax.fill_between(x, lo, hi, color=color, alpha=0.15, lw=0)
-                ax.plot(x, smooth[0, j], color=color, lw=2.2)
-                if i == 0:
-                    ax.text(
-                        0.98,
-                        0.98 - 0.12 * j,
-                        ["in-port", "post-exit"][j],
-                        color=color,
-                        ha="right",
-                        va="top",
-                        transform=ax.transAxes,
-                    )
-            ax.set(xlim=(-30, 110), xticks=[0, 50, 100], xlabel="time from flash (ms)")
-        low = min(ax.get_ylim()[0] for ax in axes[0])
-        high = max(ax.get_ylim()[1] for ax in axes[0])
-        for ax in axes[0]:
-            ax.set_ylim(low, high)
-        axes[0, 0].set_ylabel("evoked firing\n(÷ mean rate)")
-        titles = [
-            "firing before\nthe flash",
-            "population\npeak",
-            "response size\nof each unit",
-        ]
-        for i, (ax, metric, title) in enumerate(
-            zip(axes[1], ["pre", "peak", "unit size"], titles)
+        fig, (a, *rest) = figure(4, (17, 4.3), left=0.055, wspace=0.62)
+        for j, (name, color) in enumerate(
+            zip(["in-port", "post-exit"], PERIOD_COLORS.values())
         ):
-            for condition, fill, shift in zip(
-                CONDITIONS, ["white", "black"], [-0.14, 0.14]
-            ):
+            y = [gaussian_filter1d(curves[m][0, 1, j], 2) for m in curves]
+            across(a, np.arange(-40, 120) + 0.5, y, color)
+            write(a, name, 0.98 - 0.09 * j, color, 0.98, "right")
+        a.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        a.set(xlim=(-40, 110), xticks=[0, 50, 100], xlabel="time from flash (ms)")
+        a.set_ylabel("firing minus moments without\na flash (÷ mean rate)")
+        change = "post-exit minus in-port\n(÷ mean rate)"
+        for ax, metric, text in zip(
+            rest,
+            ["pre", "size", "unit size"],
+            ["pre-flash firing,", "flash response,", "response of each unit,"],
+        ):
+            for i, condition in enumerate(CONDITIONS):
                 g = table[(table.metric == metric) & (table.condition == condition)]
-                for k, row in enumerate(g.itertuples()):
-                    ax.hlines(k + shift, row.lo, row.hi, color="black", lw=1.6)
-                    ax.plot(
-                        row.difference,
-                        k + shift,
-                        mouse_marker(row.mouse),
-                        mec="black",
-                        mfc=fill,
-                        ms=8,
-                        mew=1.8,
-                    )
-                if i == 0:
-                    ax.text(
-                        0.98,
-                        0.5 + 1.6 * shift,
-                        f"{condition}: {['filled', 'open'][fill == 'white']}",
-                        ha="right",
-                        va="center",
-                        transform=ax.transAxes,
-                        fontsize=12,
-                    )
-            ax.set_title(title, fontsize=14)
-            ax.set_xlabel("post-exit minus in-port\n(÷ mean rate)")
-        ax = axes[1, 3]
-        for period, color, shift in zip(
-            ["in-port", "post-exit"], colors, [-0.14, 0.14]
-        ):
-            for k, row in enumerate(slopes[slopes.period == period].itertuples()):
-                ax.hlines(k + shift, row.lo, row.hi, color=color, lw=1.6)
-                ax.plot(
-                    row.slope,
-                    k + shift,
-                    mouse_marker(row.mouse),
-                    mec=color,
-                    mfc="white",
-                    ms=8,
-                    mew=1.8,
-                )
-        ax.set_title("change of the response\nwith firing before it", fontsize=14)
-        ax.set_xlabel("slope\n(0: adds, above 0: scales)")
-        for i, ax in enumerate(axes[1]):
-            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
-            ax.set(
-                yticks=range(4), yticklabels=mice if i == 0 else [], ylim=(3.5, -0.5)
-            )
-            ax.margins(x=0.1)
-            ax.locator_params(axis="x", nbins=5)
-        fig.savefig(root / "matched.svg", bbox_inches="tight")
-        fig.savefig(root / "matched.png", bbox_inches="tight", dpi=130)
+                mouse_means(ax, i, g.mouse, g.difference, OBSERVED_COLOR)
+            ax.set(xlim=(-0.5, 1.5), ylabel=f"{text}\n{change}")
+            ax.set_xticks([0, 1], ["all\nflashes", "same pre-\nflash firing"])
+        fig.savefig(root / "prefiring.svg", bbox_inches="tight")
     plt.close(fig)
 
 
@@ -454,4 +402,4 @@ if __name__ == "__main__":
         root = Path(sys.argv[1])
         results = run(root)
         report(*results)
-        plot(root, *results)
+        plot(root, results[0])
