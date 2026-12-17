@@ -357,6 +357,8 @@ TURN_LEFT = "turn_left"
 TURN_RIGHT = "turn_right"
 EXIT_WINDOW_S = 0.3
 EXIT_BASES = 5
+# One unfiltered column of elapsed time, independent of the capped counter.
+FLASH_RAMP = False
 # Recovery counter (2026-12-11, Alex Huk: "a counter that ticks and resets at
 # each flash, with a kernel"; Gabriel: 0 at a flash, up to 1, back to 0 at the
 # next flash): one continuous value, min(time since the last modeled flash /
@@ -953,6 +955,14 @@ def recovery_counter(times: np.ndarray, trials) -> np.ndarray:
     `RECOVERY_RAMP_S`, 1): 0 at each flash, 1 when fully recovered and before
     the first flash.
     """
+    since = time_since_flash(times, trials, before_first=RECOVERY_RAMP_S)
+    return np.minimum(since / RECOVERY_RAMP_S, 1.0)
+
+
+def time_since_flash(
+    times: np.ndarray, trials, *, before_first: float = 0.0
+) -> np.ndarray:
+    """Seconds since the latest modeled flash, resetting independently per trial."""
     out = np.empty_like(times, dtype=float)
     for row, (flashes, center_entry, response_entry) in enumerate(
         zip(
@@ -964,10 +974,12 @@ def recovery_counter(times: np.ndarray, trials) -> np.ndarray:
     ):
         flashes = np.asarray(flashes, dtype=float)
         modeled = flashes[(flashes >= center_entry) & (flashes <= response_entry)]
+        if not len(modeled) or np.any(np.diff(modeled) < 0):
+            raise ValueError("Expected ordered flash times in each modeled trial.")
         last = np.searchsorted(modeled, times[row], side="right") - 1
         since = times[row] - modeled[np.maximum(last, 0)]
-        out[row] = np.where(last >= 0, since / RECOVERY_RAMP_S, 1.0)
-    return np.minimum(out, 1.0)
+        out[row] = np.where(last >= 0, since, before_first)
+    return out
 
 
 def flash_after_exit(trials) -> np.ndarray:
@@ -1249,6 +1261,17 @@ def build_task_design(alignments: np.ndarray, trials) -> tuple[np.ndarray, list[
                 "coding": "min(time since the last flash / "
                 f"{RECOVERY_RAMP_S} s, 1): 0 at each flash, 1 before the first "
                 "flash; convolved with a causal basis",
+            }
+        )
+    if FLASH_RAMP:
+        values = np.column_stack((values, time_since_flash(times, trials).ravel()))
+        manifest.append(
+            {
+                "name": "time_since_flash",
+                "group": "sensory",
+                "events": len(flashes),
+                "columns": 1,
+                "coding": "Seconds since the last flash, zero before the first flash",
             }
         )
     if FIXATION_COLUMN:
@@ -1604,6 +1627,7 @@ def _common_design_is_current(output: Path) -> bool:
     state = [
         (name, columns)
         for name, columns, used in (
+            ("time_since_flash", 1, FLASH_RAMP),
             (FIXATION, 1, FIXATION_COLUMN),
             (PREVIOUS_SIDE, 1, PREVIOUS_SIDE_COLUMN),
             (PREVIOUS_OUTCOME, 1, PREVIOUS_OUTCOME_COLUMN),

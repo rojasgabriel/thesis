@@ -49,6 +49,18 @@ FIGURE_STYLE = {
     "svg.fonttype": "path",
     "axes.prop_cycle": cycler(color=[*CONCEPT_COLORS.values(), MODEL_COLOR]),
 }
+# The first flash after the exit, a sub-concept of "after exit".
+FIRST_EXIT_COLOR = "#005A43"
+# The same style in Arial at slide size, for a figure about 12 in wide.
+SLIDE_STYLE = {
+    **FIGURE_STYLE,
+    "font.family": ["Arial", "Liberation Sans", "DejaVu Sans"],
+    "font.size": 14,
+    "axes.labelsize": 14,
+    "axes.titlesize": 14,
+    "xtick.labelsize": 12,
+    "ytick.labelsize": 12,
+}
 
 
 def mouse_marker(subject: str, index: int = 0) -> str:
@@ -502,7 +514,29 @@ def mouse_strip(
     return stats
 
 
-def label_panels(axes, x: float = -0.14, y: float = 1.05) -> None:
+def mouse_effects(axis, values, subjects, color=OBSERVED_COLOR, intervals=None) -> None:
+    """Draw one value of each mouse in each condition, and the mean of the mice.
+
+    `values` is (conditions, mice). An open marker in the shape of the mouse
+    shows each value, and a gray line joins the conditions of one mouse. With
+    `intervals` (conditions, 2), a filled dot at the side is the mean of the
+    mice with its interval.
+    """
+    values = np.asarray(values, dtype=float)
+    x = np.arange(len(values))
+    for index, (row, subject) in enumerate(zip(values.T, subjects, strict=True)):
+        at = x + (index - (len(subjects) - 1) / 2) * 0.1
+        axis.plot(at, row, color=REFERENCE_COLOR, lw=0.9, zorder=1)
+        marker = mouse_marker(subject, index)
+        axis.plot(at, row, marker, ms=7, mfc="white", mec=color, mew=1.5, zorder=3)
+    if intervals is not None:
+        mean = values.mean(1)
+        axis.vlines(x + 0.3, *np.transpose(intervals), color=color, lw=1.8, zorder=3)
+        axis.plot(x + 0.3, mean, "o", ms=7, color=color, zorder=4)
+    axis.set_xlim(-0.35, len(values) - 0.5)
+
+
+def label_panels(axes, x: float = -0.14, y: float = 1.05, size: float = 10) -> None:
     """Put bold lowercase panel letters above and left of each axis."""
     for letter, axis in zip(string.ascii_lowercase, axes, strict=False):
         if axis is None:  # keeps the letter of a panel that is labeled elsewhere
@@ -515,7 +549,7 @@ def label_panels(axes, x: float = -0.14, y: float = 1.05) -> None:
             ha="left",
             va="bottom",
             fontweight="bold",
-            fontsize=10,
+            fontsize=size,
         )
 
 

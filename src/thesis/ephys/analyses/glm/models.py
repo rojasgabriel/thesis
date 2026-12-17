@@ -102,6 +102,10 @@ Alex Huk). All other terms are those of M5; each is compared with M5.
   1.0 s 0 to 4%, 1.5 s 73 to 93%, 2.0 s 90 to 99%; before the center entry
   almost as often. So the cut changes nothing at 0.5 s and little at 1.0 s.
   Not made for 2.0 s.
+- M5_RAMP: M5 plus one coefficient on elapsed seconds since the latest
+  flash, zero before the first flash, resetting at every flash and rising
+  through the last valid bin. No saturation or convolution. Compare with M5
+  to measure the added predictive value of elapsed time (2026-12-15).
 - M5_COUNTER_150, _250: M5 and a recovery counter (`dmat.RECOVERY_COUNTER`):
   0 at each flash, rising linearly to 1 in 300 ms (`dmat.RECOVERY_RAMP_S`),
   then 1 until the next flash; 1 before the first flash, so the first flash is
@@ -164,6 +168,7 @@ _LEAN = {
     "CHOICE_PRE_BASES": 0,
     "CHOICE_CUT_BEFORE_FIRST_FLASH": False,
     "EXIT_KERNEL": False,
+    "FLASH_RAMP": False,
     "RECOVERY_COUNTER": False,
     "FLASH_WINDOW_S": 0.15,
     "FLASH_BASES": 8,
@@ -177,6 +182,7 @@ MODELS: dict[str, dict] = {
 }
 MODELS["M4"] = {**MODELS["M2"], "MODEL": "M4", "PORT_ENTRY_KERNEL": True}
 MODELS["M5"] = {**MODELS["M4"], "MODEL": "M5", "CHOICE_KERNELS": True}
+MODELS["M5_RAMP"] = {**MODELS["M5"], "MODEL": "M5_RAMP", "FLASH_RAMP": True}
 MODELS["M6"] = {**MODELS["M5"], "MODEL": "M6", "FLASH_CLASS_RULE": "period_first"}
 for _ms, _bases in ((250, 13), (350, 18), (500, 26)):
     MODELS[f"M5_{_ms}"] = {
