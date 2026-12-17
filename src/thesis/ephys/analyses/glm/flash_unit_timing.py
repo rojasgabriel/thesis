@@ -18,8 +18,20 @@ Flashes: not the first flash; main set: gap >=160 ms after the previous flash
 
 Response of a unit: flash trace minus the trace of empty flash slots of the same
 session, period, gap class and time from the exit (40 ms steps), minus its mean
-from -40 to 0 ms, divided by the mean rate of the unit. Both periods get the
-same mix of gaps. Every measure uses raw spikes in 1 ms bins; `SIGMA` smooths the
+divided by the mean rate of the unit. Both periods get the same mix of gaps.
+Baseline: the shared pre-stimulus baseline (each unit's firing from -40 to 0 ms
+before the first flash of the trial, the same in both periods; Gabriel,
+2026-12-17) cancels in flash minus empty slot, so nothing more is subtracted
+(`evoked_time(..., baseline=0)`). Check "40 ms before each flash": the mean of
+this difference from -40 to 0 ms before each flash is also subtracted.
+Residual offset: flash and empty-slot windows can be up to 40 ms apart, so the
+difference can keep an offset before the flash, which would count as evoked
+spikes. The report gives it for each mouse and period (mean of -40 to 0 ms ÷
+mean rate), with the level before the flash of the flash and of the empty-slot
+traces alone minus the pre-stimulus rate (`peaks.prestim_rate`, from
+`prestim/<session>.npz` in the same directory). The gain-only reference keeps
+the observed offset of each period, and the check above shows its effect on the
+same units. Every measure uses raw spikes in 1 ms bins; `SIGMA` smooths the
 traces in the figure only.
 
 Response time: `peaks.evoked_time`, the time when 25 % of the evoked spikes of 0
@@ -83,7 +95,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
-from thesis.ephys.analyses.glm.peaks import evoked_time
+from thesis.ephys.analyses.glm.peaks import evoked_time, prestim_rate
 from thesis.plotting import (
     MODEL_COLOR,
     OBSERVED_COLOR,
@@ -112,13 +124,19 @@ TIMES = {
     "25%, to 70 ms": (0.25, 70),
     "25%, to 100 ms": (0.25, 100),
 }
-# label: (least time to the next flash in ms, least gap before the flash in 40 ms slots)
-ANALYSES = {"main": (0, 4), "next flash >=80 ms": (79, 4), "gap >=120 ms": (0, 3)}
+# label: (least time to the next flash in ms, least gap before the flash in 40 ms
+# slots, subtract the 40 ms before each flash)
+ANALYSES = {
+    "main": (0, 4, False),
+    "40 ms before each flash": (0, 4, True),
+    "next flash >=80 ms": (79, 4, False),
+    "gap >=120 ms": (0, 3, False),
+}
 
 
 def contrast(events, copies, rule):
     """Return event weights (period x draw x event): flashes +, empty slots -."""
-    isolated, least_gap = rule
+    isolated, least_gap = rule[:2]
     trial, _, gap, flash, following, exit_ms, _ = events.T
     ids = np.unique(trial, return_inverse=True)[1]
     short = gap < least_gap
@@ -153,16 +171,15 @@ def contrast(events, copies, rule):
 
 
 def traces(spikes, rate, weights):
-    """Return the raw responses (draw x unit x ms), ÷ mean rate."""
+    """Return the raw responses (draw x unit x ms), ÷ mean rate, no baseline."""
     n, e, k = spikes.shape
     y = weights @ spikes.transpose(1, 0, 2).reshape(e, -1)
-    y = y.reshape(-1, n, k) * 1000 / rate[:, None]
-    return y - y[..., :40].mean(-1, keepdims=True)
+    return y.reshape(-1, n, k) * 1000 / rate[:, None]
 
 
 def response_time(y, label="25%"):
     """Return the response time (ms) of each raw trace."""
-    return evoked_time(y, *TIMES[label])
+    return evoked_time(y, *TIMES[label], baseline=0)
 
 
 def bins(y):
@@ -225,6 +242,10 @@ def measure(y, noise, halves):
     return dict(
         sum=y.sum(1),
         clear_sum=y[:, clear].sum(1),
+        offset=y[..., :40].mean(-1).T,  # unit x period
+        offset_sd=np.array(
+            [noise[p][:, clear, :40].mean((1, 2)).std() for p in (0, 1)]
+        ),
         n=y.shape[1],
         # unit x period x measure
         times=np.stack([response_time(y, k) for k in TIMES], -1).transpose(1, 0, 2),
@@ -259,6 +280,23 @@ def session_job(args):
         return None
     w = w[:, good]
     y = np.array([traces(spikes, rate, w[p]) for p in (0, 1)])
+    per_flash = rule[2]
+
+    def before(x):
+        return x[..., :40].mean(-1, keepdims=True)
+
+    # level before the flash of the flash and empty-slot traces alone - pre-stimulus
+    prestim = prestim_rate(file.parent.parent / "prestim" / file.name)
+    alone = [
+        [
+            before(traces(spikes, rate, (sign * w[p, :1]).clip(min=0)))[0, :, 0]
+            - prestim
+            for p in (0, 1)
+        ]
+        for sign in (1, -1)
+    ]
+    if per_flash:
+        y = y - before(y)
     real = y[:, 0]
     noise = y[:, 1:] - y[:, 1:].mean(1, keepdims=True)
     halves = []
@@ -267,16 +305,21 @@ def session_job(args):
         half = contrast(events, np.array([a, 1 - a], float), rule)
         if np.isfinite(half).all():
             both = np.array([traces(spikes, rate, x) for x in half])
+            if per_flash:
+                both = both - before(both)
             halves.append(both.transpose(1, 0, 2, 3))  # half x period x unit x ms
     observed = measure(real, noise, halves)
     # the draws of the population and of the peak times of single units
     observed["draws"] = y[:, 1:].sum(2)
+    observed["alone"] = np.array(alone).transpose(2, 1, 0)  # unit x period x trace
 
-    a, b = bins(real[0]), bins(real[1])
+    # gain only: no timing change, the observed offset of each period kept
+    offset = before(real)
+    a, b = bins(real[0] - offset[0]), bins(real[1] - offset[1])
     power = (a * a).sum(1)
     signal = np.maximum(power - (bins(noise[0]) ** 2).mean(0).sum(1), power / 4)
     gain = np.maximum((a * b).sum(1) / np.maximum(signal, 1e-9), 0)
-    truth = np.array([real[0], gain[:, None] * real[0]])
+    truth = np.array([real[0], gain[:, None] * (real[0] - offset[0]) + offset[1]])
     null = []
     for _ in range(NULLS):
         i, j, *rest = rng.choice(DRAWS, 12, replace=False)
@@ -305,6 +348,14 @@ def combine(parts):
         spread=np.concatenate([p["spread"] for p in parts]),
         clear=np.concatenate([p["clear"] for p in parts]),
         parts=np.concatenate([p["parts"] for p in parts]),
+        offset=np.concatenate([p["offset"] for p in parts]),
+        offset_sd=np.sqrt(
+            np.nansum([(p["clear"].sum() * p["offset_sd"]) ** 2 for p in parts], 0)
+        )
+        / max(sum(p["clear"].sum() for p in parts), 1),
+        alone=np.concatenate([p["alone"] for p in parts if "alone" in p])
+        if all("alone" in p for p in parts)
+        else None,
         # SD of the mean over the clear units of all sessions
         parts_sd=np.sqrt(
             np.nansum([(p["clear"].sum() * p["parts_sd"]) ** 2 for p in parts], 0)
@@ -412,6 +463,20 @@ def report(name, result):
             f" ({(ten[:, 1] < ten[:, 0]).sum()} of {c.sum()} earlier)"
         )
         print(f"   clear units, evoked spikes per unit in-port, post-exit: {windows}")
+        off = real["offset"]
+        print(
+            "   offset before the flash (÷ mean rate), in-port, post-exit:"
+            f" all units {off.mean(0).round(3).tolist()},"
+            f" clear units {off[c].mean(0).round(3).tolist()}"
+            f" ± {real['offset_sd'].round(3).tolist()}"
+        )
+        if real["alone"] is not None:
+            level = real["alone"].mean(0)  # period x (flash, empty)
+            print(
+                "   level before the flash minus pre-stimulus, all units,"
+                f" in-port, post-exit: flash traces {level[:, 0].round(2).tolist()},"
+                f" empty slots {level[:, 1].round(2).tolist()}"
+            )
         print(
             "   change, 95%: population",
             np.round(r["population_ci"], 1),
@@ -629,12 +694,31 @@ def save_units(result, root):
     (root / "clear_units.csv").write_text("\n".join([head, *rows]) + "\n")
 
 
+def both_rules(first, second):
+    """Print the 25 % change of the units that are clear under both baselines."""
+    print("\n== clear under both baselines (main, 40 ms before each flash)")
+    rows = []
+    for mouse in first:
+        a, b = first[mouse]["real"], second[mouse]["real"]
+        keep = a["clear"] & b["clear"]
+        shift = [m["times"][keep, 1, 0] - m["times"][keep, 0, 0] for m in (a, b)]
+        ok = np.isfinite(shift[0]) & np.isfinite(shift[1])
+        rows.append([np.median(x[ok]) if ok.any() else np.nan for x in shift])
+        print(
+            f"{mouse}: {keep.sum()} units ({ok.sum()} with a time),"
+            f" main {rows[-1][0]:.1f}, 40 ms before each flash {rows[-1][1]:.1f} ms"
+        )
+    rows = np.array(rows)
+    print("main", across(rows[:, 0]), "| 40 ms before each flash", across(rows[:, 1]))
+    print("difference", across(rows[:, 0] - rows[:, 1]))
+
+
 def main(root):
     files = [root / "sessions" / f"{name}.npz" for name in SESSIONS]
-    summary = {}
+    summary, results = {}, {}
     with Pool(6) as pool:
         for name, rule in ANALYSES.items():
-            result = analyze(files, rule, pool)
+            result = results[name] = analyze(files, rule, pool)
             report(name, result)
             summary[name] = {
                 m: dict(
@@ -659,6 +743,7 @@ def main(root):
             if name == "main":
                 plot(result, root)
                 save_units(result, root)
+    both_rules(results["main"], results["40 ms before each flash"])
     (root / "unit_timing.json").write_text(json.dumps(summary, indent=1))
 
 
