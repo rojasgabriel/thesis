@@ -39,7 +39,7 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import OBSERVED_COLOR, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
 
 STEPS = np.arange(-480, 361, 40)
 CENTERS = STEPS[:-1] + 20
@@ -182,10 +182,11 @@ def report(done):
     return df
 
 
+ADJUSTED_COLOR = "0.5"  # the same data, compared at the same time in the trial
+
+
 def plot(root, done, df):
-    orange, green = PERIOD_COLORS.values()
-    style = {"font.size": 14, "axes.labelsize": 14, "xtick.labelsize": 12}
-    with plt.rc_context({**FIGURE_STYLE, **style, "ytick.labelsize": 12}):
+    with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(2, 4, figsize=(14, 8))
         fig.subplots_adjust(
             left=0.085, right=0.92, bottom=0.1, top=0.93, hspace=0.45, wspace=0.3
@@ -225,24 +226,26 @@ def plot(root, done, df):
                 ylim=(STEPS[-1], STEPS[0]),
                 yticks=[-400, -200, 0, 200],
             )
-            ax.set_title(mouse, fontsize=15)
+            ax.set_title(mouse, fontsize=14)
             ax = axes[1, i]
             g = df[(df.mouse == mouse) & df.what.isin(CENTERS.astype(str))]
             adjusted = g[g.model == MODELS[1]]
-            ax.fill_between(CENTERS, adjusted.lo, adjusted.hi, color="0.85", lw=0)
-            ax.plot(CENTERS, adjusted.value, color="0.55", lw=1.6)
+            ax.fill_between(
+                CENTERS, adjusted.lo, adjusted.hi, color="black", alpha=0.12, lw=0
+            )
+            ax.plot(CENTERS, adjusted.value, color=ADJUSTED_COLOR, lw=1.8)
             g = g[g.model == MODELS[0]]
-            for k, color in [(CENTERS < 0, orange), (CENTERS > 0, green)]:
-                ax.vlines(CENTERS[k], g.lo[k], g.hi[k], color=color, lw=1.4)
-                ax.plot(
-                    CENTERS[k],
-                    g.value[k],
-                    mouse_marker(mouse),
-                    color=color,
-                    mfc="white",
-                    ms=6,
-                    mew=1.6,
-                )
+            # One series over a continuous time axis: one color, the line at 0 is the exit.
+            ax.vlines(CENTERS, g.lo, g.hi, color=OBSERVED_COLOR, lw=1.4)
+            ax.plot(
+                CENTERS,
+                g.value,
+                mouse_marker(mouse),
+                color=OBSERVED_COLOR,
+                mfc="white",
+                ms=6,
+                mew=1.6,
+            )
             ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
             ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
             ax.set(
@@ -257,14 +260,13 @@ def plot(root, done, df):
         axes[0, 0].set_ylabel("flash time from exit (ms)")
         axes[1, 0].set_ylabel("early response\n(÷ mean rate)")
         for k, (label, color) in enumerate(
-            [("in-port", orange), ("post-exit", green), (MODELS[1], "0.45")]
+            [("observed", OBSERVED_COLOR), ("same time\nin trial", ADJUSTED_COLOR)]
         ):
             axes[1, 0].text(
                 0.02,
                 0.98 - 0.11 * k,
                 label,
                 color=color,
-                weight="bold",
                 va="top",
                 transform=axes[1, 0].transAxes,
                 fontsize=13,

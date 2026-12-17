@@ -18,6 +18,14 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from thesis.plotting import (
+    CONCEPT_COLORS,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    label_panels,
+    save_figure,
+)
+
 
 def main():
     root = Path("results")
@@ -50,55 +58,42 @@ def main():
 
 
 def plot(result):
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 12,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
-    )
-    fig, axes = plt.subplots(2, 2, figsize=(9, 6.8), sharex=True, sharey=True)
-    fig.subplots_adjust(
-        left=0.115, right=0.97, top=0.85, bottom=0.13, hspace=0.36, wspace=0.18
-    )
-    colors = ["#0072B2", "#D55E00"]
-    fig.text(
-        0.22, 0.947, "Flash before exit", color=colors[0], weight="bold", fontsize=15
-    )
-    fig.text(
-        0.59, 0.947, "Flash after exit", color=colors[1], weight="bold", fontsize=15
-    )
+    blue = CONCEPT_COLORS["visual"]
     edges = result["edges_ms"]
-    for letter, ax, (m, data) in zip(
-        "abcd", axes.flat, result["mice"].items(), strict=True
-    ):
-        ax.text(-0.16, 1.055, letter, transform=ax.transAxes, weight="bold", size=16)
-        ax.set_title(
-            f"{m}   ·   {len(data['dates'])} sessions", loc="left", pad=10, size=13
-        )
-        ax.axhline(0, color=".55", lw=0.9, ls=":")
-        for key, color in zip(["pre", "post"], colors, strict=True):
-            values = np.array(data[key])
-            mean = values.mean(0)
-            sem = values.std(0, ddof=1) / np.sqrt(len(values))
-            for v in values:
-                ax.stairs(v, edges, baseline=None, color=color, alpha=0.16, lw=0.75)
-            ax.stairs(
-                mean + sem,
-                edges,
-                baseline=mean - sem,
-                color=color,
-                alpha=0.18,
-                fill=True,
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharex=True, sharey=True)
+        fig.subplots_adjust(hspace=0.28, wspace=0.14)
+        for ax, (mouse, data) in zip(axes.flat, result["mice"].items(), strict=True):
+            ax.set_title(f"{mouse}, {len(data['dates'])} sessions", pad=8)
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            for key, ls in [("pre", "-"), ("post", (0, (2, 1)))]:
+                values = np.array(data[key])
+                mean = values.mean(0)
+                sem = values.std(0, ddof=1) / np.sqrt(len(values))
+                ax.stairs(
+                    mean + sem,
+                    edges,
+                    baseline=mean - sem,
+                    color=blue,
+                    alpha=0.2,
+                    fill=True,
+                )
+                ax.stairs(mean, edges, baseline=None, color=blue, lw=2.4, ls=ls)
+            ax.set(xlim=(0, 200), xticks=range(0, 201, 40), ylim=(-0.38, 0.64))
+        for ax in axes[1]:
+            ax.set_xlabel("time from flash (ms)")
+        for ax in axes[:, 0]:
+            ax.set_ylabel("flash kernel (÷ mean rate)")
+        first = axes[0, 0]
+        for y, name, ls in [(0.93, "in-port", "-"), (0.83, "post-exit", (0, (2, 1)))]:
+            first.plot(
+                [0.6, 0.7], [y, y], color=blue, ls=ls, lw=2.4, transform=first.transAxes
             )
-            ax.stairs(mean, edges, baseline=None, color=color, lw=2.4)
-        ax.set(xlim=(0, 200), xticks=range(0, 201, 40))
-    fig.supxlabel("Time from flash onset (ms)", y=0.025, fontsize=13)
-    fig.supylabel("Flash contribution to normalized firing rate", x=0.012, fontsize=13)
-    fig.savefig("figures/exit_kernels.svg")
-    plt.close(fig)
+            first.text(
+                0.73, y, name, color=blue, va="center", transform=first.transAxes
+            )
+        label_panels(axes.flat, x=-0.1, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_kernels"))
 
 
 if __name__ == "__main__":

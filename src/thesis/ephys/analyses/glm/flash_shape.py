@@ -1,10 +1,11 @@
 """Compare population flash timing, width and amplitude across center exit.
 
 Run with the latency analysis directory as argument. Each mouse contributes
-one paired contrast. Use the same >=2 Hz quality-passing neurons and nonfirst
+one paired contrast. Use the same >=2 Hz quality-passing units and nonfirst
 flashes following >=280 ms gaps, with complete -40 to 120 ms windows through
 response entry and no in-port window crossing exit. Subtract each flash's
--40 to 0 ms mean. Use equal neuron weights and 1 ms bins. Check sensitivity
+-40 to 0 ms mean. Divide each unit by its mean rate (`rate`), then use equal
+unit weights and 1 ms bins. Check sensitivity
 to smoothing and to excluding subsequent flashes in the response window.
 """
 
@@ -17,7 +18,13 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import (
+    PERIOD_COLORS,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    label_panels,
+    mouse_marker,
+)
 
 
 def measure(y, trials, weights, sigma=3, radius=5):
@@ -49,7 +56,7 @@ def measure(y, trials, weights, sigma=3, radius=5):
             cumulative[i, center + radius + 1] - cumulative[i, center - radius]
         )
     amplitude /= n * (2 * radius + 1)
-    area = (w @ total[:, 55:].sum(1)) / n / 1000
+    area = (w @ total[:, 55:].mean(1)) / n
     return np.column_stack([peak - 40, width, amplitude, area]), traces
 
 
@@ -64,7 +71,7 @@ def run(root):
         np.testing.assert_array_equal(
             events[:, :3], np.column_stack([data[k] for k in ("trial", "after", "gap")])
         )
-        y = data["spikes"].mean(0) * 1000
+        y = (data["spikes"] / data["rate"][:, None, None]).mean(0) * 1000
         y -= y[:, :40].mean(1, keepdims=True)
         _, tr = np.unique(tr, return_inverse=True)
         n = tr.max() + 1
@@ -91,9 +98,7 @@ def run(root):
                 np.savez_compressed(
                     root / f"shape_{f.stem}.npz", values=values, curves=curves
                 )
-            for k, metric in enumerate(
-                ["peak_ms", "width_ms", "amplitude_hz", "net_spikes"]
-            ):
+            for k, metric in enumerate(["peak_ms", "width_ms", "peak", "mean"]):
                 a, b = np.array(values)[:, :, k]
                 delta = b - a
                 lo, hi = (
@@ -149,40 +154,18 @@ def run(root):
 def plot(out, df):
     df = df[df.analysis == "main"]
     colors = list(PERIOD_COLORS.values())
+    mice = list(df.mouse.unique())
     x = np.arange(-40, 120)
-    with plt.rc_context(
-        {
-            **FIGURE_STYLE,
-            "font.size": 14,
-            "axes.labelsize": 14,
-            "xtick.labelsize": 12,
-            "ytick.labelsize": 12,
-        }
-    ):
-        fig = plt.figure(figsize=(14, 7.4))
-        grid = fig.add_gridspec(
-            2,
-            4,
-            left=0.085,
-            right=0.987,
-            bottom=0.12,
-            top=0.89,
-            hspace=0.68,
-            wspace=0.34,
-        )
-        for i, m in enumerate(df.mouse.unique()):
-            ax = fig.add_subplot(grid[0, i])
-            ax.text(
-                -0.18,
-                1.08,
-                "abcd"[i],
-                transform=ax.transAxes,
-                weight="bold",
-                fontsize=17,
-            )
-            ax.set_title(m, fontsize=15)
-            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1)
-            ax.axhline(0, c=REFERENCE_COLOR, lw=1)
+    with plt.rc_context(SLIDE_STYLE):
+        fig = plt.figure(figsize=(14, 7.8))
+        grid = fig.add_gridspec(2, 4, hspace=0.5, wspace=0.2)
+        top = [fig.add_subplot(grid[0, 0])]
+        top += [fig.add_subplot(grid[0, i], sharey=top[0]) for i in range(1, 4)]
+        low = [fig.add_subplot(grid[1, i]) for i in range(4)]
+        for i, (ax, m) in enumerate(zip(top, mice, strict=True)):
+            ax.set_title(m, pad=8)
+            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+            ax.axhline(0, c=REFERENCE_COLOR, lw=1, zorder=0)
             d = np.load(out / f"shape_{m}.npz")
             for j, color in enumerate(colors):
                 z = d["curves"][j]
@@ -203,60 +186,47 @@ def plot(out, df):
                     mew=1.6,
                 )
                 ax.plot(x[k], z[0, k], "o", color=color, ms=7, mec="white")
+                if i == 0:
+                    ax.text(
+                        0.97,
+                        0.97 - 0.12 * j,
+                        ["in-port", "post-exit"][j],
+                        color=color,
+                        ha="right",
+                        va="top",
+                        transform=ax.transAxes,
+                    )
             ax.set(xlim=(-30, 119), xticks=[0, 50, 100], xlabel="time from flash (ms)")
-            if i == 0:
-                ax.set_ylabel("change in rate (spikes/s)")
-        for j, label in enumerate(["in port", "after exit"]):
-            fig.text(
-                0.44 + 0.15 * j,
-                0.99,
-                label,
-                color=colors[j],
-                ha="center",
-                va="top",
-                weight="bold",
-                fontsize=16,
+        top[0].set_ylabel("change from pre-flash\n(÷ mean rate)")
+        for i, (ax, (metric, label)) in enumerate(
+            zip(
+                low,
+                [
+                    ("peak_ms", "time to peak (ms)"),
+                    ("width_ms", "width at half peak (ms)"),
+                    ("peak", "peak (÷ mean rate)"),
+                    ("mean", "mean, 15-120 ms\n(÷ mean rate)"),
+                ],
+                strict=True,
             )
-        for i, (metric, title, unit) in enumerate(
-            [
-                ("peak_ms", "time to peak", "ms"),
-                ("width_ms", "width at half peak", "ms"),
-                ("amplitude_hz", "held-out peak", "spikes/s"),
-                ("net_spikes", "net spikes", "spikes/neuron"),
-            ]
         ):
-            ax = fig.add_subplot(grid[1, i])
-            ax.text(
-                -0.18,
-                1.06,
-                "efgh"[i],
-                transform=ax.transAxes,
-                weight="bold",
-                fontsize=17,
-            )
-            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1)
+            ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
             data = df[df.metric == metric]
             for j, r in enumerate(data.itertuples()):
-                ax.hlines(j, r.lo, r.hi, color="0.32", lw=1.6)
+                ax.hlines(j, r.lo, r.hi, color="black", lw=1.6)
+                marker = mouse_marker(r.mouse)
                 ax.plot(
-                    r.difference,
-                    j,
-                    marker=mouse_marker(r.mouse),
-                    mec="black",
-                    mfc="white",
-                    ms=9,
-                    mew=1.8,
+                    r.difference, j, marker, mec="black", mfc="white", ms=9, mew=1.8
                 )
             ax.set(
                 yticks=range(4),
-                yticklabels=data.mouse if i == 0 else [],
+                yticklabels=mice if i == 0 else [],
                 ylim=(3.5, -0.5),
-                xlabel=unit,
+                xlabel=f"post-exit minus in-port,\n{label}",
             )
             ax.margins(x=0.1)
             ax.locator_params(axis="x", nbins=4)
-            ax.set_title(title, fontsize=15)
-        fig.text(0.53, 0.005, "after exit − in port", ha="center", fontsize=15)
+        label_panels([*top, *low], x=-0.16, y=1.04, size=17)
         fig.savefig(out / "shape.svg", bbox_inches="tight")
     plt.close(fig)
 

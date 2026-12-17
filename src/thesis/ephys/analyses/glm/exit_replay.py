@@ -439,97 +439,85 @@ def plot(report):
     import matplotlib.pyplot as plt
 
     from thesis.ephys.analyses.glm.exit_controls import EXIT, PORT
-    from thesis.plotting import mouse_marker
+    from thesis.plotting import (
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_marker,
+        save_figure,
+    )
 
-    plt.rcParams.update(
-        {
-            "font.family": ["Arial", "Liberation Sans", "DejaVu Sans"],
-            "font.size": 11,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
-    )
-    colors = {"in-port": PORT, "post-exit": EXIT, "replay": "0.15"}
-    fig, axes = plt.subplots(
-        2, 3, figsize=(11.5, 7), gridspec_kw={"width_ratios": [1.15, 1, 1.35]}
-    )
-    fig.subplots_adjust(
-        left=0.08, right=0.985, top=0.93, bottom=0.2, wspace=0.42, hspace=0.42
-    )
-    top = max(
-        np.max(p["curve_ci"]) for r in report.values() for p in r["periods"].values()
-    )
-    low = min(
-        np.min(p["curve_ci"]) for r in report.values() for p in r["periods"].values()
-    )
+    colors = {"in-port": PORT, "post-exit": EXIT, "replay": OBSERVED_COLOR}
     smooth = np.ones(5) / 5
-    for row, (m, r) in zip(axes, report.items(), strict=True):
-        ax = row[0]
-        ax.axhline(0, color=".75", lw=0.8)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        for i, (name, p) in enumerate(r["periods"].items()):
-            y, a, b = (
-                np.convolve(v, smooth, "same")[2:-2]
-                for v in (p["curve"], *p["curve_ci"])
-            )
-            ax.fill_between(LAGS[2:-2], a, b, color=colors[name], alpha=0.2, lw=0)
-            ax.plot(LAGS[2:-2], y, color=colors[name], lw=1.8)
-            label = name if m == min(report) else ""
-            ax.text(
-                0.98,
-                0.93 - 0.1 * i,
-                f"{label}  {p['flashes']} flashes".strip(),
-                color=colors[name],
-                ha="right",
-                transform=ax.transAxes,
-                size=10,
-            )
-        ax.set(
-            xlim=(-20, 120),
-            ylim=(low, top),
-            xticks=[0, 40, 80, 120],
-            ylabel="response above no-flash trains\n(÷ unit mean rate)",
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(
+            2, 3, figsize=(13.5, 8), gridspec_kw={"width_ratios": [1.1, 1, 1.5]}
         )
-        ax.set_title(
-            f"{m}, {len(r['sessions'])} sessions", loc="left", size=11, weight="bold"
-        )
+        fig.subplots_adjust(wspace=0.42, hspace=0.36)
+        axes[1, 0].sharey(axes[0, 0])
+        axes[1, 2].sharey(axes[0, 2])
+        for row, (m, r) in zip(axes, report.items(), strict=True):
+            ax = row[0]
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            for i, (name, p) in enumerate(r["periods"].items()):
+                y, a, b = (
+                    np.convolve(v, smooth, "same")[2:-2]
+                    for v in (p["curve"], *p["curve_ci"])
+                )
+                ax.fill_between(LAGS[2:-2], a, b, color=colors[name], alpha=0.2, lw=0)
+                ax.plot(LAGS[2:-2], y, color=colors[name], lw=2.2)
+                if m == min(report):
+                    ax.text(
+                        0.98,
+                        0.97 - 0.11 * i,
+                        name,
+                        color=colors[name],
+                        ha="right",
+                        va="top",
+                        transform=ax.transAxes,
+                    )
+            ax.set(xlim=(-20, 120), xticks=[0, 50, 100])
+            ax.set_ylabel("firing above no-flash\ntrains (÷ mean rate)")
+            ax.set_title(f"{m}, {len(r['sessions'])} sessions", pad=8)
 
-        ax = row[1]
-        for name in ("replay", "post-exit"):
-            xy = np.array(r["xy"][name])
-            ax.plot(*xy.T, ".", color=colors[name], ms=5, alpha=0.55, mew=0)
-        ax.set(xlim=(0, 640), ylim=(512, 0), aspect="equal", xticks=[], yticks=[])
-        ax.text(320, 40, "ports and LED panel", ha="center", size=9, color=".4")
-        ax.spines[["top", "right"]].set_visible(True)
+            ax = row[1]
+            for name in ("replay", "post-exit"):
+                xy = np.array(r["xy"][name])
+                ax.scatter(*xy.T, s=14, color=colors[name], alpha=0.5, lw=0)
+            ax.set(xlim=(0, 640), ylim=(512, 0), aspect="equal", xticks=[], yticks=[])
+            ax.spines[["top", "right"]].set_visible(True)
+            ax.text(320, 20, "ports and LED panel", ha="center", va="top", fontsize=12)
 
-        ax = row[2]
-        ax.axhline(0, color=".75", lw=0.8)
-        for i, name in enumerate(GROUPS):
-            n, value, a, b = r["groups"][name]
-            c = colors[name.split(",")[0]]
-            ax.plot([i, i], [a, b], color=c, lw=1.5)
-            ax.plot(i, value, mouse_marker(m), color=c, ms=7)
-            ax.text(i, b + 0.06, n, ha="center", size=9, color=c)
-        ax.set(
-            xlim=(-0.5, 4.5),
-            ylim=(-0.15, 1.9),
-            xticks=range(5),
-            ylabel="response 20–40 ms after flash\n(÷ unit mean rate)",
-        )
-        ax.set_xticklabels(
-            [g.replace("replay, ", "replay\n").replace(", ", "\n") for g in GROUPS]
-            if m == max(report)
-            else [],
-            size=8.5,
-        )
-    for ax, letter in zip(axes[0], "abc", strict=True):
-        ax.text(-0.2, 1.08, letter, transform=ax.transAxes, weight="bold", size=15)
-    axes[1, 0].set_xlabel("time from flash (ms)")
-    axes[1, 1].set_xlabel("trunk position at the flash\n(camera below the floor)")
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/exit_replay.svg")
-    plt.close(fig)
+            ax = row[2]
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            for i, name in enumerate(GROUPS):
+                n, value, a, b = r["groups"][name]
+                c = colors[name.split(",")[0]]
+                ax.vlines(i, a, b, color=c, lw=1.8)
+                ax.plot(i, value, mouse_marker(m), mfc="white", mec=c, mew=1.6, ms=9)
+                ax.text(i, b + 0.05, n, ha="center", fontsize=12, color=c)
+            ax.set_xticks(
+                range(5),
+                [
+                    "in-port",
+                    "post-exit",
+                    "replay:\nexit\nplace",
+                    "replay:\naway,\nmoving",
+                    "replay:\naway,\nstill",
+                ],
+                fontsize=11,
+            )
+            ax.set(
+                ylim=(-0.12, 1.95),
+                xlim=(-0.5, 4.5),
+                ylabel="response 20-40 ms\nafter flash (÷ mean rate)",
+            )
+        axes[1, 0].set_xlabel("time from flash (ms)")
+        axes[1, 1].set_xlabel("trunk position at the flash\n(camera below the floor)")
+        label_panels(axes[0], x=-0.24, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_replay"))
 
 
 if __name__ == "__main__":

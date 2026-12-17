@@ -36,7 +36,13 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
 from thesis.ephys.analyses.glm.flash_exit_approach import CENTERS, STEPS, dummies, load
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import (
+    OBSERVED_COLOR,
+    PERIOD_COLORS,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    mouse_marker,
+)
 
 N = len(CENTERS)
 DRAWS = 1000
@@ -205,10 +211,9 @@ def report(done):
 
 
 def plot(root, done, df):
-    orange, green = PERIOD_COLORS.values()
+    green = PERIOD_COLORS["after exit"]
     x = np.arange(-40, 120)
-    style = {"font.size": 14, "axes.labelsize": 14, "xtick.labelsize": 12}
-    with plt.rc_context({**FIGURE_STYLE, **style, "ytick.labelsize": 12}):
+    with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(2, 4, figsize=(14, 7.6), sharey="row")
         fig.subplots_adjust(
             left=0.085, right=0.987, bottom=0.1, top=0.93, hspace=0.45, wspace=0.22
@@ -233,7 +238,7 @@ def plot(root, done, df):
                 ax.fill_between(x, lo, hi, color=green, alpha=0.15, lw=0)
                 ax.plot(x, traces[0, s], color=green, lw=2.2, ls=ls)
             ax.set(xlim=(-20, 110), xticks=[0, 50, 100], xlabel="time from flash (ms)")
-            ax.set_title(mouse, fontsize=15)
+            ax.set_title(mouse, fontsize=14)
             ax = axes[1, i]
             g = df[
                 (df.mouse == mouse)
@@ -242,26 +247,20 @@ def plot(root, done, df):
             ]
             for label, ls, shift in [("left", "-", -4), ("right", ":", 4)]:
                 r = g.set_index("what").loc[[f"{c} {label}" for c in CENTERS]]
-                for k, color in [(CENTERS < 0, orange), (CENTERS > 0, green)]:
-                    ax.vlines(
-                        CENTERS[k] + shift,
-                        r.lo[k],
-                        r.hi[k],
-                        color=color,
-                        lw=1.1,
-                        alpha=0.7,
-                    )
-                    ax.plot(
-                        CENTERS[k] + shift,
-                        r.value[k],
-                        mouse_marker(mouse),
-                        color=color,
-                        ls=ls,
-                        mfc=color if label == "left" else "white",
-                        ms=5,
-                        mew=1.4,
-                        lw=1.4,
-                    )
+                ax.vlines(
+                    CENTERS + shift, r.lo, r.hi, color=OBSERVED_COLOR, lw=1.1, alpha=0.5
+                )
+                ax.plot(
+                    CENTERS + shift,
+                    r.value,
+                    mouse_marker(mouse),
+                    color=OBSERVED_COLOR,
+                    ls=ls,
+                    mfc=OBSERVED_COLOR if label == "left" else "white",
+                    ms=5,
+                    mew=1.4,
+                    lw=1.4,
+                )
             ax.set(
                 xlim=(-490, 370),
                 xticks=[-400, -200, 0, 200],
@@ -274,7 +273,6 @@ def plot(root, done, df):
             0.98,
             "left turn: solid\nright turn: dotted",
             color=green,
-            weight="bold",
             va="top",
             ha="right",
             transform=axes[0, 0].transAxes,
@@ -283,27 +281,7 @@ def plot(root, done, df):
         axes[1, 0].text(
             0.02,
             0.98,
-            "in-port",
-            color=orange,
-            weight="bold",
-            va="top",
-            transform=axes[1, 0].transAxes,
-            fontsize=13,
-        )
-        axes[1, 0].text(
-            0.02,
-            0.87,
-            "post-exit",
-            color=green,
-            weight="bold",
-            va="top",
-            transform=axes[1, 0].transAxes,
-            fontsize=13,
-        )
-        axes[1, 0].text(
-            0.02,
-            0.76,
-            "left: filled\nright: open",
+            "left turn: filled\nright turn: open",
             va="top",
             transform=axes[1, 0].transAxes,
             fontsize=13,

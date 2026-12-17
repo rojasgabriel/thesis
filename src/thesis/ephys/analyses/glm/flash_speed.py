@@ -202,63 +202,47 @@ def main():
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 10,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_effects,
+        save_figure,
     )
-    fig, axes = plt.subplots(1, 3, figsize=(10, 3.75))
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.22, top=0.84, wspace=0.43)
+
     s = report["results"]["center"]
-    for ax, letter, title, keys, ticks, ylabel in zip(
-        axes,
-        "abc",
-        ["Time since exit", "Video speed", "Held-out trials"],
-        [
+    panels = [
+        (
             ("time_only", "time"),
+            ["time\nalone", "time, speed\nin the fit"],
+            "response change per 100 ms\nfrom exit (÷ mean rate)",
+        ),
+        (
             ("speed_only", "speed"),
+            ["speed\nalone", "speed, time\nin the fit"],
+            "response change per SD\nof speed (÷ mean rate)",
+        ),
+        (
             ("cv_add_time", "cv_add_speed"),
-        ],
-        [
-            ["Time alone", "+ speed"],
-            ["Speed alone", "+ time"],
-            ["Add time", "Add speed"],
-        ],
-        [
-            "Response change per 100 ms",
-            "Response change per SD",
-            "Error reduction (percentage points)",
-        ],
-        strict=True,
-    ):
-        ax.text(-0.20, 1.1, letter, weight="bold", fontsize=15, transform=ax.transAxes)
-        ax.text(0, 1.1, title, weight="bold", transform=ax.transAxes)
-        ax.axhline(0, color=".7", lw=0.8)
-        for i, marker in enumerate(["s", "^", "D"]):
-            y = [s[k]["mice"][i] for k in keys]
-            ax.plot(
-                np.array([0, 1]) + (i - 1) * 0.067,
-                y,
-                color="#0072B2",
-                lw=1,
-                marker=marker,
-                ms=5,
-                alpha=0.85,
+            ["add time\nto speed", "add speed\nto time"],
+            "reduction of held-out error\n(percentage points)",
+        ),
+    ]
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(1, 3, figsize=(13, 4.3))
+        fig.subplots_adjust(wspace=0.5)
+        for ax, (keys, ticks, label) in zip(axes, panels, strict=True):
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            mouse_effects(
+                ax,
+                [s[k]["mice"] for k in keys],
+                report["mice"],
+                intervals=[s[k]["ci"] for k in keys],
             )
-        for i, k in enumerate(keys):
-            ax.plot([i + 0.21] * 2, s[k]["ci"], color="black", lw=1.3)
-            ax.plot(i + 0.21, s[k]["mean"], "ko", ms=5)
-        ax.set(
-            xticks=[0.075, 1.075], xticklabels=ticks, xlim=(-0.23, 1.4), ylabel=ylabel
-        )
-        ax.margins(y=0.11)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/flash_speed.svg")
-    plt.close(fig)
+            ax.set_xticks([0.1, 1.1], ticks)
+            ax.set_ylabel(label)
+        label_panels(axes, x=-0.32, y=1.03, size=17)
+        save_figure(fig, Path("figures/flash_speed"))
 
 
 if __name__ == "__main__":

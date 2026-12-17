@@ -37,7 +37,14 @@ from thesis.ephys.analyses.glm.exit_controls import (
 )
 from thesis.ephys.analyses.glm.flash_onset import detect
 from thesis.ephys.analyses.glm.flash_speed import summary
-from thesis.plotting import mouse_marker
+from thesis.plotting import (
+    OBSERVED_COLOR,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    label_panels,
+    mouse_marker,
+    save_figure,
+)
 
 ROOT = Path("results")
 BINS = np.arange(-400, 161, 40)
@@ -229,107 +236,98 @@ def main(n_boot=1000):
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": ["Arial", "Liberation Sans", "DejaVu Sans"],
-            "font.size": 11,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
-    )
-    before = "#CC79A7"
-    fig, axes = plt.subplots(3, 4, figsize=(11.5, 9.2), sharey="row")
-    fig.subplots_adjust(
-        left=0.085, right=0.985, top=0.95, bottom=0.1, hspace=0.5, wspace=0.16
-    )
     centers = BINS[:-1] + 20
     smooth = np.ones(5) / 5
-    for j, m in enumerate(report["mice"]):
-        r, ax = report["results"][m], axes[0, j]
-        ref = r["windows"]["reference"]
-        ax.axhspan(ref[2], ref[3], color=PORT, alpha=0.18, lw=0)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        for x, (n, v, a, b) in zip(centers, r["curve"], strict=True):
-            c = EXIT if x > 0 else before if x > -120 else PORT
-            ax.plot([x, x], [a, b], color=c, lw=1.2)
-            ax.plot(x, v, mouse_marker(m), color=c, ms=5.5)
-        if r["onset"]:
-            ax.plot(
-                r["onset"][1:4:2], [-0.28] * 2, color=".4", lw=3, solid_capstyle="butt"
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(3, 4, figsize=(14, 11), sharey="row")
+        fig.subplots_adjust(hspace=0.42, wspace=0.14)
+        for j, m in enumerate(report["mice"]):
+            r, ax = report["results"][m], axes[0, j]
+            marker = mouse_marker(m)
+            ref = r["windows"]["reference"]
+            ax.axhspan(ref[2], ref[3], color=OBSERVED_COLOR, alpha=0.12, lw=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            for x, (n, v, a, b) in zip(centers, r["curve"], strict=True):
+                ax.vlines(x, a, b, color=OBSERVED_COLOR, lw=1.4)
+                ax.plot(x, v, marker, mfc="white", mec=OBSERVED_COLOR, mew=1.5, ms=6.5)
+            if r["onset"]:
+                ax.hlines(-0.3, *r["onset"][1:4:2], color=OBSERVED_COLOR, lw=2)
+                ax.plot(r["onset"][2], -0.3, "|", color=OBSERVED_COLOR, ms=10, mew=2)
+            ax.set_title(m, pad=8)
+            ax.set(
+                xlim=(-400, 170),
+                xticks=[-400, -200, 0],
+                xlabel="flash time from exit (ms)",
             )
-            ax.plot(r["onset"][2], -0.28, "|", color="k", ms=9, mew=2)
-        ax.set_title(m, loc="left", size=11, weight="bold")
-        ax.set(
-            xlim=(-400, 170), xticks=[-400, -200, 0], xlabel="flash time from exit (ms)"
-        )
 
-        ax = axes[1, j]
-        ax.axhline(0, color=".75", lw=0.8)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        for k, c in (("port", PORT), ("before", before), ("exit", EXIT)):
-            y, a, b = (np.convolve(v, smooth, "same")[2:-2] for v in r["trace"][k])
-            ax.fill_between(LAGS[2:-2], a, b, color=c, alpha=0.18, lw=0)
-            ax.plot(LAGS[2:-2], y, color=c, lw=1.8)
-        ax.set(xlim=(-20, 120), xticks=[0, 40, 80, 120], xlabel="time from flash (ms)")
+            ax = axes[1, j]
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            for k, c, ls in [
+                ("port", PORT, "-"),
+                ("before", PORT, (0, (2, 1))),
+                ("exit", EXIT, "-"),
+            ]:
+                y, a, b = (np.convolve(v, smooth, "same")[2:-2] for v in r["trace"][k])
+                ax.fill_between(LAGS[2:-2], a, b, color=c, alpha=0.18, lw=0)
+                ax.plot(LAGS[2:-2], y, color=c, lw=2.2, ls=ls)
+            ax.set(xlim=(-20, 120), xticks=[0, 50, 100], xlabel="time from flash (ms)")
 
-        ax = axes[2, j]
-        names = [
-            "in-port",
-            "response ends before movement",
-            "movement starts during",
-            "movement before the flash",
-        ]
-        if not r["moving"]:
-            ax.text(
-                0.5,
-                0.5,
-                "no bottom-view\nvideo",
-                transform=ax.transAxes,
-                ha="center",
-                color=".4",
+            ax = axes[2, j]
+            names = [
+                "in-port",
+                "response ends before movement",
+                "movement starts during",
+                "movement before the flash",
+            ]
+            ax.set_xticks(
+                range(4), ["earlier\nin-port", "before", "across", "after"], fontsize=11
             )
-            ax.set(xticks=[])
-            continue
-        ax.axhspan(ref[2], ref[3], color=PORT, alpha=0.18, lw=0)
-        for i, k in enumerate(names):
-            if i and k not in r["moving"]:
+            ax.set_xlim(-0.5, 3.5)
+            if not r["moving"]:
+                ax.text(0.5, 0.5, "no video", transform=ax.transAxes, ha="center")
                 continue
-            n, v, a, b = ref if not i else r["moving"][k][:4]
-            c = before if i else PORT
-            ax.plot([i, i], [a, b], color=c, lw=1.5)
-            ax.plot(i, v, mouse_marker(m), color=c, ms=6.5)
-            ax.text(i, b + 0.05, n, ha="center", size=9, color=c)
-        ax.set(xlim=(-0.5, 3.5), xticks=range(4))
-        ax.set_xticklabels(
-            ["in-port", "before\nonset", "across\nonset", "after\nonset"], size=9.5
+            ax.axhspan(ref[2], ref[3], color=OBSERVED_COLOR, alpha=0.12, lw=0)
+            for i, k in enumerate(names):
+                if i and k not in r["moving"]:
+                    continue
+                n, v, a, b = ref if not i else r["moving"][k][:4]
+                ax.vlines(i, a, b, color=OBSERVED_COLOR, lw=1.8)
+                ax.plot(i, v, marker, mfc="white", mec=OBSERVED_COLOR, mew=1.6, ms=9)
+                ax.text(i, b + 0.05, n, ha="center", fontsize=12)
+            ax.set_xlabel("response relative to\nmovement onset")
+        axes[2, 0].margins(y=0.1)
+        label = "response 20-40 ms\nafter flash (÷ mean rate)"
+        axes[0, 0].set_ylabel(label)
+        axes[1, 0].set_ylabel("firing above no-flash\ntrials (÷ mean rate)")
+        axes[2, 0].set_ylabel(label)
+        axes[0, 1].text(
+            -95, -0.3, "movement onset", ha="right", va="center", fontsize=12
         )
-    axes[0, 0].set_ylabel("response 20–40 ms after flash\n(÷ unit mean rate)")
-    axes[1, 0].set_ylabel("response above no-flash trials\n(÷ unit mean rate)")
-    axes[2, 0].set_ylabel("response 20–40 ms after flash\n(÷ unit mean rate)")
-    axes[0, 1].text(-390, -0.31, "movement onset", size=9, color=".3", va="center")
-    for k, c, y in (
-        ("in-port", PORT, 0.9),
-        ("last 40 ms\nbefore exit", before, 0.68),
-        ("post-exit", EXIT, 0.58),
-    ):
-        axes[1, 0].text(
-            0.98,
-            y,
-            k,
-            color=c,
-            weight="bold",
-            ha="right",
-            transform=axes[1, 0].transAxes,
+        for k, c, y in [
+            ("in-port: solid", PORT, 0.97),
+            ("last 40 ms before\nexit: dashed", PORT, 0.86),
+            ("post-exit", EXIT, 0.64),
+        ]:
+            axes[1, 0].text(
+                0.98,
+                y,
+                k,
+                color=c,
+                ha="right",
+                va="top",
+                transform=axes[1, 0].transAxes,
+            )
+        axes[0, 0].text(
+            0.04,
+            0.95,
+            "band: earlier\nin-port flashes",
+            va="top",
+            fontsize=12,
+            transform=axes[0, 0].transAxes,
         )
-    axes[2, 2].set_xlabel(
-        "flashes 120 to 0 ms before the exit, grouped by movement onset"
-    )
-    for ax, letter in zip(axes[:, 0], "abc", strict=True):
-        ax.text(-0.3, 1.07, letter, transform=ax.transAxes, weight="bold", size=15)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/exit_emergence.svg")
-    plt.close(fig)
+        label_panels(axes[:, 0], x=-0.3, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_emergence"))
 
 
 if __name__ == "__main__":

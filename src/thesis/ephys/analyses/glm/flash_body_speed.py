@@ -45,7 +45,13 @@ from scipy.stats import spearmanr, t
 
 from thesis.ephys.analyses.glm.flash_exit_approach import STEPS, dummies, load
 from thesis.ephys.analyses.glm.flash_turn_side import PERIODS, N, design, measures
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import (
+    OBSERVED_COLOR,
+    PERIOD_COLORS,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    mouse_marker,
+)
 
 DRAWS = 1000
 FLOOR = 8  # pixels/s; slower is noise of the tracking
@@ -328,14 +334,8 @@ def report(done):
 
 def plot(root, done, df):
     orange, green = PERIOD_COLORS.values()
-    style = {
-        "font.size": 14,
-        "axes.labelsize": 14,
-        "xtick.labelsize": 12,
-        "ytick.labelsize": 12,
-    }
     video = [r for r in done if r[4] is not None]
-    with plt.rc_context({**FIGURE_STYLE, **style}):
+    with plt.rc_context(SLIDE_STYLE):
         fig = plt.figure(figsize=(15.5, 7.6))
         grid = fig.add_gridspec(
             2, 3, left=0.065, right=0.64, bottom=0.12, top=0.93, hspace=0.45, wspace=0.3
@@ -350,12 +350,10 @@ def plot(root, done, df):
         ticks = np.arange(3, 10, 2)
         for i, (mouse, _, _, curve, (tuning, counts)) in enumerate(video):
             marker = mouse_marker(mouse)
-            for before, color in [(True, orange), (False, green)]:
-                c = curve[(TIMES[curve.index] < 0) == before]
-                x = TIMES[c.index] + 20
-                top[i].vlines(x, c[0.25], c[0.75], color=color, lw=1.3)
-                top[i].plot(x, c[0.5], marker, color=color, ls="-", ms=5, lw=1.6)
-                j = int(not before)
+            x = TIMES[curve.index] + 20
+            top[i].vlines(x, curve[0.25], curve[0.75], color=OBSERVED_COLOR, lw=1.3)
+            top[i].plot(x, curve[0.5], marker, color=OBSERVED_COLOR, ls="-", ms=5)
+            for j, color in enumerate([orange, green]):
                 ok = counts[j] >= 8
                 mid = SHOWN[:-1] + 0.5 + (0.06 if j else -0.06)
                 lo, hi = np.nanpercentile(tuning[1:, j], [2.5, 97.5], axis=0)
@@ -365,7 +363,7 @@ def plot(root, done, df):
                 )
             top[i].axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
             low[i].axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-            top[i].set_title(mouse, fontsize=15)
+            top[i].set_title(mouse, fontsize=14)
             top[i].set(
                 xlabel="time from exit (ms)",
                 xlim=(-490, 370),
@@ -380,24 +378,10 @@ def plot(root, done, df):
                 ax.set_ylim(lims[:, 0].min(), lims[:, 1].max())
         top[0].set_ylabel("body speed (pixels/s)\nmedian, quartiles")
         low[0].set_ylabel("early response\n(÷ mean rate)")
-        top[0].text(
-            0.03,
-            0.97,
-            "in-port",
-            color=orange,
-            weight="bold",
-            va="top",
-            transform=top[0].transAxes,
-        )
-        top[0].text(
-            0.03,
-            0.85,
-            "post-exit",
-            color=green,
-            weight="bold",
-            va="top",
-            transform=top[0].transAxes,
-        )
+        for y, label, color in [(0.97, "post-exit", green), (0.85, "in-port", orange)]:
+            low[0].text(
+                0.03, y, label, color=color, va="top", transform=low[0].transAxes
+            )
         body = df[df.source == "body speed"]
         for i, (mouse, *_) in enumerate(video):
             g = (
@@ -409,7 +393,7 @@ def plot(root, done, df):
             last[0].vlines(x, g.lo, g.hi, color=green, lw=1.3)
             last[0].plot(x, g.value, mouse_marker(mouse), color=green, ms=9)
         last[0].set(
-            xlim=(-0.5, 2.5), ylabel="increase, post-exit\n- in-port (÷ mean rate)"
+            xlim=(-0.5, 2.5), ylabel="increase, post-exit\nminus in-port (÷ mean rate)"
         )
         last[0].set_xticks(range(3), ["no speed", "matched\nspeed", "speed\nin fit"])
         for j, (source, n) in enumerate([("body speed", 3), ("movement time", 4)]):

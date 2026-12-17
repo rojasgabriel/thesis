@@ -128,68 +128,51 @@ def main():
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 11,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_effects,
+        save_figure,
     )
-    fig, (a, b) = plt.subplots(
-        1, 2, figsize=(10, 3.85), gridspec_kw={"width_ratios": [1, 1.25]}
-    )
-    fig.subplots_adjust(left=0.10, right=0.97, bottom=0.19, top=0.85, wspace=0.76)
-    s = report["summary"]
-    blue = "#0072B2"
-    for ax, letter, title in [
-        (a, "a", "Paired mouse estimates"),
-        (b, "b", "Mean across mice"),
-    ]:
-        ax.text(-0.22, 1.09, letter, weight="bold", fontsize=16, transform=ax.transAxes)
-        ax.text(0, 1.09, title, weight="bold", transform=ax.transAxes)
-    a.axhline(0, color=".7", lw=0.8)
-    for i, (m, marker) in enumerate(zip(report["mice"], "os^D", strict=True)):
-        y = [s[k]["rise"]["mice"][i] for k in ("previous", "matched")]
-        a.plot([0, 1], y, marker=marker, color=blue, ms=5, lw=1.4)
-        a.text(
-            1.08,
-            y[1] + [0, -0.005, 0, 0.005][i],
-            m,
-            va="center",
-            color=blue,
-            fontsize=10,
+
+    s = {k: v["rise"] for k, v in report["summary"].items()}
+    with plt.rc_context(SLIDE_STYLE):
+        fig, (a, b) = plt.subplots(
+            1, 2, figsize=(12, 4.4), gridspec_kw={"width_ratios": [1, 1.15]}
         )
-    a.set(
-        xlim=(-0.18, 1.65),
-        ylim=(-0.205, 0.012),
-        xticks=[0, 1],
-        xticklabels=["Previous IFI", "Matched pattern"],
-        ylabel="Response change per 100 ms",
-    )
-    b.axvline(0, color=".7", lw=0.9)
-    labels = [
-        "Previous IFI",
-        "Matched pattern",
-        "Longer history",
-        "No next flash <120 ms",
-        "Both gaps ≥120 ms",
-    ]
-    for i, k in enumerate(["previous", "matched", "long", "quiet", "spaced"]):
-        r = s[k]["rise"]
-        b.plot(r["ci"], [i, i], color=blue, lw=1.6)
-        b.plot(r["mean"], i, "o", color=blue, ms=6)
-    b.set(
-        ylim=(4.5, -0.5),
-        yticks=range(5),
-        yticklabels=labels,
-        xlabel="Response change per 100 ms",
-        xticks=[-0.25, -0.2, -0.15, -0.1, -0.05, 0],
-    )
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/flash_overlap.svg")
-    plt.close(fig)
+        fig.subplots_adjust(wspace=0.75)
+        keys = ["previous", "matched"]
+        mouse_effects(
+            a,
+            [s[k]["mice"] for k in keys],
+            report["mice"],
+            intervals=[s[k]["ci"] for k in keys],
+        )
+        a.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        a.set_xticks([0.1, 1.1], ["same previous\nIFI", "same flashes\naround it"])
+        a.set_ylabel("change of the response\nper 100 ms (÷ mean rate)")
+        b.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        labels = {
+            "previous": "same previous IFI",
+            "matched": "same flashes around it",
+            "long": "same, longer history",
+            "quiet": "no next flash < 120 ms",
+            "spaced": "both gaps ≥ 120 ms",
+        }
+        for i, k in enumerate(labels):
+            b.hlines(i, *s[k]["ci"], color=OBSERVED_COLOR, lw=1.8)
+            b.plot(s[k]["mean"], i, "o", ms=7, color=OBSERVED_COLOR)
+        b.set(
+            ylim=(4.5, -0.5),
+            yticks=range(5),
+            yticklabels=labels.values(),
+            xlabel="change of the response per 100 ms\n(÷ mean rate)",
+        )
+        label_panels([a], x=-0.3, y=1.03, size=17)
+        label_panels([None, b], x=-0.52, y=1.03, size=17)
+        save_figure(fig, Path("figures/flash_overlap"))
 
 
 if __name__ == "__main__":

@@ -216,94 +216,72 @@ def main():
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 12,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        MODEL_COLOR,
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        median_marker,
+        mouse_marker,
+        save_figure,
     )
-    fig, axes = plt.subplots(2, 2, figsize=(9, 7.5))
-    fig.subplots_adjust(
-        left=0.105, right=0.98, top=0.88, bottom=0.09, hspace=0.55, wspace=0.33
-    )
-    colors = ["#222222", "#0072B2", "#D55E00"]
-    for x, label, c in zip(
-        [0.05, 0.30, 0.52],
-        ["Observed", "Additive", "With pre-exit flash interaction"],
-        colors,
-        strict=True,
-    ):
-        fig.text(x, 0.961, label, color=c, weight="bold", size=13)
+
+    series = [
+        ("observed", OBSERVED_COLOR, "-"),
+        ("flash + exit", MODEL_COLOR, (0, (2, 1))),
+        ("flash + exit,\nown pre-exit kernel", MODEL_COLOR, "-"),
+    ]
     avg = np.mean(report["curves"], 0)
-    for i, (ax, title) in enumerate(
-        zip(
-            axes.flat,
-            [
-                "Flash 30–120 ms before exit",
-                "No flash in that interval",
-                "Flash − no flash",
-                "Held-out error reduction",
-            ],
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(12, 8.6))
+        fig.subplots_adjust(hspace=0.42, wspace=0.32)
+        a, b, c, d = axes.flat
+        b.sharey(a)
+        for ax, curves, label in zip(
+            (a, b, c),
+            (avg[:, 0], avg[:, 1], avg[:, 0] - avg[:, 1]),
+            (
+                "firing, flash 30-120 ms\nbefore exit (÷ mean rate)",
+                "firing, no flash 30-120 ms\nbefore exit (÷ mean rate)",
+                "flash minus no flash\n(÷ mean rate)",
+            ),
             strict=True,
-        )
-    ):
-        ax.text(-0.18, 1.06, "abcd"[i], transform=ax.transAxes, weight="bold", size=16)
-        ax.set_title(title, loc="left", fontsize=13, pad=11)
-        if i == 3:
-            break
-        ax.axvspan(-40, 50, color="#eeeeee")
-        ax.axvline(0, color=".5", lw=0.9, ls=":")
-        if i == 2:
-            ax.axhline(0, color=".6", lw=0.8)
-        for j, c in enumerate(colors):
-            curve = avg[j, i] if i < 2 else avg[j, 0] - avg[j, 1]
-            ax.plot(
-                T,
-                curve,
-                color=c,
-                lw=[2, 2, 2.1][j],
-                ls="--" if j == 2 else "-",
-                zorder=4 - j,
-            )
-        ax.set(
-            xlabel="Time from exit (ms)",
-            xlim=(-400, 200),
-            ylabel="Normalized firing rate" if i < 2 else "Rate difference",
-            xticks=[-400, -200, 0, 200],
-        )
-        if i < 2:
-            ax.set_ylim(0.55, 1.38)
-    ax.axhline(0, color=".6", lw=0.8)
-    for i, key in enumerate(["near_exit", "after_post"]):
-        s = report["scores"][key]
-        for j, (m, v, marker) in enumerate(
-            zip(report["mice"], s["mice"], "os^D", strict=True)
         ):
-            x = i + (j - 2) * 0.145
-            vals = [r["scores"][key] for r in report["sessions"] if r["mouse"] == m]
-            ax.scatter(
-                x + np.linspace(-0.03, 0.03, len(vals)),
-                vals,
-                s=14,
-                c=".73",
-                marker=marker,
+            ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+            for j, (_, color, ls) in enumerate(series):
+                ax.plot(T, curves[j], color=color, ls=ls, lw=2.2)
+            ax.set(
+                xlim=(-400, 200),
+                xticks=[-400, -200, 0, 200],
+                xlabel="time from exit (ms)",
+                ylabel=label,
             )
-            ax.scatter(x, v, s=40, c=".18", marker=marker)
-        ax.plot([i + 0.33] * 2, s["ci"], color="k", lw=1.5)
-        ax.plot(i + 0.33, s["mean"], "_", color="k", ms=13, mew=3)
-    ax.set(
-        xticks=[0, 1],
-        xticklabels=["Pre-exit flash\n−40 to +50 ms", "Post-exit flash\n0 to +200 ms"],
-        xlim=(-0.48, 1.5),
-        ylabel="MSE reduction (%)",
-    )
-    ax.tick_params(axis="x", length=0, pad=6)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/exit_models.svg")
-    plt.close(fig)
+        c.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        for (name, color, ls), y in zip(series, (0.95, 0.85, 0.75), strict=True):
+            a.plot(
+                [0.03, 0.1], [y, y], color=color, ls=ls, lw=2.2, transform=a.transAxes
+            )
+            a.text(0.12, y + 0.03, name, color=color, va="top", transform=a.transAxes)
+        d.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        for i, key in enumerate(["near_exit", "after_post"]):
+            s = report["scores"][key]
+            for j, (m, v) in enumerate(zip(report["mice"], s["mice"], strict=True)):
+                x = i + (j - 2) * 0.16
+                values = [
+                    r["scores"][key] for r in report["sessions"] if r["mouse"] == m
+                ]
+                at = x + np.linspace(-0.04, 0.04, len(values))
+                d.scatter(at, values, s=18, color=MODEL_COLOR, alpha=0.35, lw=0)
+                median_marker(d, x, v, mouse_marker(m), MODEL_COLOR, 8)
+            d.vlines(i + 0.34, *s["ci"], color=MODEL_COLOR, lw=1.8)
+            d.plot(i + 0.34, s["mean"], "o", ms=7, color=MODEL_COLOR)
+        d.set_xticks(
+            [0, 1], ["own kernel,\npre-exit flashes", "own kernel,\npost-exit flashes"]
+        )
+        d.set(xlim=(-0.5, 1.5), ylabel="reduction of held-out\nerror (%)")
+        label_panels(axes.flat, x=-0.2, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_models"))
 
 
 if __name__ == "__main__":

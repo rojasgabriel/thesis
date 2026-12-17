@@ -4,7 +4,8 @@ Two explanations: each unit responds more sharply, or the units respond more
 nearly at the same time. Run with the latency analysis directory as argument.
 
 Comparison: post-exit against in-port flashes in the same units (a paired
-contrast for each mouse). Units: >=2 spikes/s. Flashes: nonfirst, after a gap
+contrast for each mouse). Units: >=2 spikes/s, each divided by its mean rate
+(synchrony counts spikes). Flashes: nonfirst, after a gap
 of >=280 ms, with a complete window before the response entry; no in-port
 window crosses the exit. Time is aligned to the flash; the response window is
 15-70 ms. Baseline: the mean of each unit 40-0 ms before the flash, as in
@@ -15,7 +16,7 @@ resample its trials and its units (1000 draws); for synchrony, a jackknife over
 trials with a normal approximation.
 
 Every product multiplies two different trials, so spiking noise adds no bias:
-- own size: the RMS response of a unit, from products of the unit with itself.
+- own size: the RMS response of a unit (÷ its mean rate), from products of the unit with itself.
 - own width: the time shift that halves the match of a unit's response with
   itself. A latency difference between units does not change it.
 - alignment: the product between different units divided by the product of a
@@ -33,7 +34,7 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
 
 LAGS = 40
 DRAWS = 1000
@@ -64,11 +65,12 @@ def half_width(curve):
     return k - 1 + (curve[k - 1] - curve[0] / 2) / (curve[k - 1] - curve[k])
 
 
-def prepare(spikes, trials, start, stop, center):
-    """Sum the flashes of each trial and remove the baseline."""
+def prepare(spikes, trials, start, stop, center, rate=1.0):
+    """Sum the flashes of each trial, divide by the mean rate, remove the baseline."""
     _, ids = np.unique(trials, return_inverse=True)
     totals = np.zeros((ids.max() + 1, spikes.shape[0], spikes.shape[2]))
     np.add.at(totals, ids, spikes.transpose(1, 0, 2) * 1000.0)
+    totals /= np.reshape(rate, (-1, 1))
     x = gaussian_filter1d(totals, 2, axis=2)[..., 40 + start : 40 + stop]
     baseline = x if center else totals[..., :40]
     return x - baseline.mean(-1, keepdims=True), np.bincount(ids)
@@ -127,7 +129,7 @@ def run(root):
                 if isolated:
                     keep &= following > 119
                 y, ids = spikes[:, keep], trial[keep]
-                x, flashes = prepare(y, ids, start, stop, center)
+                x, flashes = prepare(y, ids, start, stop, center, data["rate"])
                 own_trial = lag_products(x)
                 n = len(x)
                 w = np.ones((draws + 1, n))
@@ -222,8 +224,7 @@ def plot(root, df):
     curves = np.load(root / "synchrony_curves.npz")
     colors = list(PERIOD_COLORS.values())
     names = ["in-port", "post-exit"]
-    style = {"font.size": 14, "axes.labelsize": 14, "xtick.labelsize": 12}
-    with plt.rc_context({**FIGURE_STYLE, **style, "ytick.labelsize": 12}):
+    with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(2, 4, figsize=(14, 7.4))
         fig.subplots_adjust(
             left=0.085, right=0.987, bottom=0.12, top=0.93, hspace=0.55, wspace=0.34
@@ -238,7 +239,7 @@ def plot(root, df):
                 fontsize=17,
             )
         for i, (ax, mouse) in enumerate(zip(axes[0], df.mouse.unique())):
-            ax.set_title(mouse, fontsize=15)
+            ax.set_title(mouse, fontsize=14)
             ax.axhline(0.5, c=REFERENCE_COLOR, ls="--", lw=1)
             for j, color in enumerate(colors):
                 c = curves[f"{mouse}_{j}"]
@@ -253,7 +254,6 @@ def plot(root, df):
                         0.98 - 0.12 * j,
                         names[j],
                         color=color,
-                        weight="bold",
                         ha="right",
                         va="top",
                         transform=ax.transAxes,
@@ -262,7 +262,7 @@ def plot(root, df):
             ax.set_yticks([0, 0.5, 1])
         axes[0, 0].set_ylabel("match of a unit's\nresponse with itself")
         labels = [
-            ("response size\nof each unit", "spikes/s"),
+            ("response size\nof each unit", "÷ mean rate"),
             ("response width\nof each unit", "ms"),
             ("alignment\nbetween units", "shared fraction"),
             ("synchrony on\nthe same flash", "excess pairs (per 1000)"),
@@ -271,7 +271,7 @@ def plot(root, df):
             ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1)
             data = df[df.metric == metric]
             for k, row in enumerate(data.itertuples()):
-                ax.hlines(k, row.lo, row.hi, color="0.32", lw=1.6)
+                ax.hlines(k, row.lo, row.hi, color="black", lw=1.6)
                 marker = mouse_marker(row.mouse)
                 ax.plot(
                     row.difference, k, marker, mec="black", mfc="white", ms=9, mew=1.8
@@ -284,10 +284,8 @@ def plot(root, df):
             )
             ax.margins(x=0.1)
             ax.locator_params(axis="x", nbins=5)
-            ax.set_title(title, fontsize=15)
-        fig.text(
-            0.53, 0.005, "post-exit \N{MINUS SIGN} in-port", ha="center", fontsize=15
-        )
+            ax.set_title(title, fontsize=14)
+        fig.text(0.53, 0.005, "post-exit minus in-port", ha="center", fontsize=14)
         fig.savefig(root / "synchrony.svg", bbox_inches="tight")
         fig.savefig(root / "synchrony.png", bbox_inches="tight", dpi=130)
     plt.close(fig)

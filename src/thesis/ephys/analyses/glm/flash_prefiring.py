@@ -46,7 +46,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import t
 
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
 
 CALIPER = 0.05
 SPLITS = 40
@@ -311,8 +311,7 @@ def plot(root, table, slopes):
     colors = list(PERIOD_COLORS.values())
     mice = list(table.mouse.unique())
     x = np.arange(-40, 120)
-    style = {"font.size": 14, "axes.labelsize": 14, "xtick.labelsize": 12}
-    with plt.rc_context({**FIGURE_STYLE, **style, "ytick.labelsize": 12}):
+    with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(2, 4, figsize=(14, 7.4))
         fig.subplots_adjust(
             left=0.085, right=0.987, bottom=0.12, top=0.93, hspace=0.6, wspace=0.34
@@ -327,7 +326,7 @@ def plot(root, table, slopes):
                 fontsize=17,
             )
         for i, (ax, mouse) in enumerate(zip(axes[0], mice)):
-            ax.set_title(mouse, fontsize=15)
+            ax.set_title(mouse, fontsize=14)
             ax.axhline(0, c=REFERENCE_COLOR, lw=1)
             ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1)
             smooth = gaussian_filter1d(curves[mouse][:, 1], 3, axis=-1)
@@ -341,7 +340,6 @@ def plot(root, table, slopes):
                         0.98 - 0.12 * j,
                         ["in-port", "post-exit"][j],
                         color=color,
-                        weight="bold",
                         ha="right",
                         va="top",
                         transform=ax.transAxes,
@@ -360,18 +358,18 @@ def plot(root, table, slopes):
         for i, (ax, metric, title) in enumerate(
             zip(axes[1], ["pre", "peak", "unit size"], titles)
         ):
-            for condition, shade, shift in zip(
-                CONDITIONS, ["0.6", "black"], [-0.14, 0.14]
+            for condition, fill, shift in zip(
+                CONDITIONS, ["white", "black"], [-0.14, 0.14]
             ):
                 g = table[(table.metric == metric) & (table.condition == condition)]
                 for k, row in enumerate(g.itertuples()):
-                    ax.hlines(k + shift, row.lo, row.hi, color=shade, lw=1.6)
+                    ax.hlines(k + shift, row.lo, row.hi, color="black", lw=1.6)
                     ax.plot(
                         row.difference,
                         k + shift,
                         mouse_marker(row.mouse),
-                        mec=shade,
-                        mfc="white",
+                        mec="black",
+                        mfc=fill,
                         ms=8,
                         mew=1.8,
                     )
@@ -379,16 +377,14 @@ def plot(root, table, slopes):
                     ax.text(
                         0.98,
                         0.5 + 1.6 * shift,
-                        condition,
-                        color=shade,
-                        weight="bold",
+                        f"{condition}: {['filled', 'open'][fill == 'white']}",
                         ha="right",
                         va="center",
                         transform=ax.transAxes,
                         fontsize=12,
                     )
-            ax.set_title(title, fontsize=15)
-            ax.set_xlabel("post-exit \N{MINUS SIGN} in-port\n(÷ mean rate)")
+            ax.set_title(title, fontsize=14)
+            ax.set_xlabel("post-exit minus in-port\n(÷ mean rate)")
         ax = axes[1, 3]
         for period, color, shift in zip(
             ["in-port", "post-exit"], colors, [-0.14, 0.14]
@@ -404,7 +400,7 @@ def plot(root, table, slopes):
                     ms=8,
                     mew=1.8,
                 )
-        ax.set_title("change of the response\nwith firing before it", fontsize=15)
+        ax.set_title("change of the response\nwith firing before it", fontsize=14)
         ax.set_xlabel("slope\n(0: adds, above 0: scales)")
         for i, ax in enumerate(axes[1]):
             ax.axvline(0, c=REFERENCE_COLOR, ls="--", lw=1, zorder=0)

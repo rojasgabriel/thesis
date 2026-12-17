@@ -38,7 +38,7 @@ from scipy.stats import t
 
 from thesis.ephys.analyses.glm.flash_exit_approach import STEPS, dummies, load
 from thesis.ephys.analyses.glm.flash_turn_side import PERIODS, N, design, measures
-from thesis.plotting import FIGURE_STYLE, PERIOD_COLORS, REFERENCE_COLOR, mouse_marker
+from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
 
 DRAWS = 1000
 ANGLE_BIN = 15
@@ -282,13 +282,7 @@ def report(done):
 
 def plot(root, done, df):
     green = list(PERIOD_COLORS.values())[1]
-    style = {
-        "font.size": 14,
-        "axes.labelsize": 14,
-        "xtick.labelsize": 12,
-        "ytick.labelsize": 12,
-    }
-    with plt.rc_context({**FIGURE_STYLE, **style}):
+    with plt.rc_context(SLIDE_STYLE):
         fig = plt.figure(figsize=(15.5, 7.6))
         grid = fig.add_gridspec(
             2, 3, left=0.07, right=0.66, bottom=0.12, top=0.93, hspace=0.45, wspace=0.3
@@ -342,7 +336,7 @@ def plot(root, done, df):
                     lw=1.6,
                 )
             top[i].axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
-            top[i].set_title(mouse, fontsize=15)
+            top[i].set_title(mouse, fontsize=14)
             top[i].set(
                 xlabel="time from exit (ms)", xlim=(-40, 360), xticks=[0, 100, 200, 300]
             )
@@ -362,7 +356,6 @@ def plot(root, done, df):
             0.99,
             "left turn: filled\nright turn: open",
             color=green,
-            weight="bold",
             va="top",
             transform=top[0].transAxes,
             fontsize=13,
@@ -378,7 +371,7 @@ def plot(root, done, df):
             last.plot(x, g.value, mouse_marker(mouse), color=green, ms=9)
         last.set(
             xlim=(-0.5, len(MODELS) - 0.5),
-            ylabel="early response, left - right turn (÷ mean rate)",
+            ylabel="early response, left minus right turn (÷ mean rate)",
         )
         last.set_xticks(
             range(len(MODELS)),

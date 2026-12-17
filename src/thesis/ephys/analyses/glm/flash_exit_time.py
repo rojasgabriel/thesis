@@ -156,88 +156,69 @@ def main():
 def plot(mice, edges, curves, report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 10,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        OBSERVED_COLOR,
+        PERIOD_COLORS,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        median_marker,
+        mouse_curves,
+        mouse_lines,
+        mouse_marker,
+        save_figure,
     )
-    fig, (a, b, c) = plt.subplots(
-        1, 3, figsize=(11, 3.65), gridspec_kw={"width_ratios": [1, 1, 1.06]}
-    )
-    fig.subplots_adjust(left=0.076, right=0.98, bottom=0.23, top=0.84, wspace=0.46)
-    blue, green = "#0072B2", "#009E73"
-    styles = {
-        "GRB006": ("o", "-"),
-        "GRB064": ("^", "--"),
-        "GRB061": ("s", ":"),
-        "GRB068": ("D", "-."),
-    }
+
+    green = PERIOD_COLORS["after exit"]
     mid = (edges[1:] + edges[:-1]) / 2
-    for ax, letter in zip((a, b, c), "abc", strict=True):
-        ax.text(-0.20, 1.11, letter, transform=ax.transAxes, fontsize=15, weight="bold")
-        ax.tick_params(direction="out", length=3)
-    for ax in a, b:
-        ax.set(xlim=(0, 320), xticks=edges[::2], xlabel="Time from center exit (ms)")
-    a.axhline(0, color=".7", lw=0.8)
-    for m, curve in zip(mice, curves, strict=True):
-        marker, ls = styles[m]
-        a.plot(
-            mid,
-            curve[:, 0],
-            color=blue,
-            marker=marker,
-            ls=ls,
-            lw=0.95,
-            ms=3,
-            alpha=0.63,
+    with plt.rc_context(SLIDE_STYLE):
+        fig, (a, b, c) = plt.subplots(1, 3, figsize=(13, 4.3))
+        fig.subplots_adjust(wspace=0.42)
+        a.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        mouse_lines(a, mid, curves[:, :, 0], mice, green)
+        a.set_ylabel("post- minus pre-flash firing\n(÷ mean rate)")
+        dash = (0, (2, 1))
+        for j, label, ls, height in [
+            (2, "after the flash", "-", 0.15),
+            (1, "before the flash", dash, 0.05),
+        ]:
+            mouse_curves(b, mid, curves[:, :, j], green)
+            b.lines[-1].set_linestyle(ls)
+            b.plot(
+                [0.4, 0.5],
+                [height] * 2,
+                color=green,
+                ls=ls,
+                lw=2.4,
+                transform=b.transAxes,
+            )
+            b.text(0.53, height, label, color=green, va="center", transform=b.transAxes)
+        b.set_ylabel("firing rate (÷ mean rate)")
+        for ax in (a, b):
+            ax.set(xlim=(0, 320), xticks=edges[::2], xlabel="flash time from exit (ms)")
+        c.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        rng = np.random.default_rng(0)
+        for i, m in enumerate(mice):
+            values = [
+                row["slopes"]["all"][0]
+                for row in report["sessions"]
+                if row["mouse"] == m
+            ]
+            y = i + rng.uniform(-0.2, 0.2, len(values))
+            c.scatter(values, y, s=24, color=green, alpha=0.4, lw=0)
+            median_marker(c, np.mean(values), i, mouse_marker(m), green)
+        overall = report["slopes"]["all"]["rise"]
+        c.hlines(4, *overall["ci"], color=OBSERVED_COLOR, lw=1.8)
+        c.plot(overall["mean"], 4, "o", ms=7, color=OBSERVED_COLOR)
+        c.set(
+            yticks=range(5),
+            yticklabels=[*mice, f"{len(mice)} mice"],
+            ylim=(4.5, -0.6),
+            xlabel="change of the response\nper 100 ms (÷ mean rate)",
         )
-    a.plot(mid, curves.mean(0)[:, 0], color=blue, lw=2.6)
-    a.set_ylabel("Post − pre (normalized rate)")
-    a.text(0, 1.07, "Flash response", color=blue, weight="bold", transform=a.transAxes)
-    for j, color, label, left in [
-        (2, blue, "Post-flash", 0),
-        (1, green, "Pre-flash", 0.55),
-    ]:
-        for m, curve in zip(mice, curves, strict=True):
-            marker, ls = styles[m]
-            b.plot(mid, curve[:, j], color=color, lw=0.8, alpha=0.45, ls=ls)
-        b.plot(mid, curves.mean(0)[:, j], color=color, lw=2.6)
-        b.text(left, 1.07, label, color=color, weight="bold", transform=b.transAxes)
-    b.set_ylabel("Normalized firing rate")
-    c.axvline(0, color=".7", lw=0.8)
-    c.text(0, 1.07, "Full time range", transform=c.transAxes, weight="bold")
-    for i, m in enumerate(mice):
-        vals = sorted(
-            row["slopes"]["all"][0] for row in report["sessions"] if row["mouse"] == m
-        )
-        offsets = np.resize([-0.21, 0.21, -0.36, 0.36], len(vals))
-        c.scatter(vals, i + offsets, s=17, facecolors="white", edgecolors=blue, lw=0.9)
-        c.scatter(
-            np.mean(vals),
-            i,
-            s=54,
-            c=blue,
-            marker=styles[m][0],
-            edgecolor="white",
-            zorder=4,
-        )
-    overall = report["slopes"]["all"]["rise"]
-    c.plot(overall["ci"], [4, 4], color="black", lw=1.5)
-    c.plot(overall["mean"], 4, "o", color="black")
-    c.set(
-        yticks=range(5),
-        yticklabels=[*mice, "Mean"],
-        ylim=(4.5, -0.6),
-        xlabel="Response change per 100 ms",
-    )
-    c.margins(x=0.09)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/flash_exit_time.svg")
-    plt.close(fig)
+        label_panels([a, b], x=-0.28, y=1.03, size=17)
+        label_panels([None, None, c], x=-0.28, y=1.03, size=17)
+        save_figure(fig, Path("figures/flash_exit_time"))
 
 
 if __name__ == "__main__":

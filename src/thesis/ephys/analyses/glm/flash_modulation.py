@@ -454,7 +454,6 @@ def plot_order_ifi(data, mice):
                     traces[:2], panels[str(slot * 40), mouse].mean(1)
                 )
                 uncertainty[label, mouse] = boot[0] - boot[1]
-        draw_mouse_means(all_mice, "flash_order_four", include_port=True)
         fig, axes = plt.subplots(1, 3, figsize=(8.8, 2.85), sharex=True, sharey=True)
         fig.subplots_adjust(left=0.135, right=0.97, top=0.83, bottom=0.24, wspace=0.21)
         for ax, label in zip(axes, intervals, strict=True):
@@ -583,6 +582,137 @@ def plot_order_ifi(data, mice):
     Path("results/flash_order_ifi_counts.json").write_text(json.dumps(report, indent=2))
 
 
+def plot_order_four(data, mice):
+    """Plot in-port, first and later post-exit flashes for each IFI.
+
+    Mean and SEM over the units of all mice. Every mouse is included, even
+    below `MIN_FLASHES`.
+    """
+    import matplotlib.pyplot as plt
+
+    from thesis.plotting import (
+        FIRST_EXIT_COLOR,
+        PERIOD_COLORS,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        save_figure,
+        unit_curves,
+    )
+
+    inside, after = PERIOD_COLORS.values()
+    series = [
+        ("in-port", inside),
+        ("first post-exit", FIRST_EXIT_COLOR),
+        ("later post-exit", after),
+    ]
+    response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 3, figsize=(12, 7.4), sharex=True, sharey="row")
+        fig.subplots_adjust(hspace=0.22, wspace=0.14)
+        for col, slot in enumerate((1, 2, 3)):
+            groups = [[], [], []]
+            counts = np.zeros((3, len(mice)), int)
+            for m, mouse in enumerate(mice):
+                _, rank, gap = data[mouse + "_events"].T
+                for order, group in enumerate(groups):
+                    mask = (gap == slot) & (np.minimum(rank, 2) == order)
+                    counts[order, m] = mask.sum()
+                    group.append(
+                        data[mouse][mask].mean(0) * 100 / data[mouse + "_rate"][:, None]
+                    )
+            local = [
+                [y - y[:, BASELINE].mean(1, keepdims=True) for y in group]
+                for group in groups
+            ]
+            for ax, rows in zip(axes[:, col], (groups, local), strict=True):
+                ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+                for group, (_, color) in zip(rows, series, strict=True):
+                    unit_curves(ax, CENTERS_MS, group, color)
+            rise = [[y[:, response].mean() for y in group] for group in local]
+            pooled = [np.vstack(group)[:, response].mean() for group in local]
+            print(slot * 40, "ms: pooled rise", np.round(pooled, 3), "flashes", counts)
+            print(
+                "  first minus later, each mouse", np.round(np.subtract(*rise[1:]), 3)
+            )
+            axes[0, col].set_title(f"IFI {slot * 40} ms", pad=10)
+            axes[1, col].axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            axes[1, col].set(
+                xlim=(-40, 120), xticks=[0, 50, 100], xlabel="time from flash (ms)"
+            )
+        axes[0, 0].set_ylabel("firing rate (÷ mean rate)")
+        axes[1, 0].set_ylabel("change from pre-flash\n(÷ mean rate)")
+        for k, (name, color) in enumerate(series):
+            axes[1, 0].text(
+                0.04,
+                0.95 - 0.11 * k,
+                name,
+                color=color,
+                va="top",
+                transform=axes[1, 0].transAxes,
+            )
+        label_panels(axes.flat, x=-0.12, y=1.02, size=17)
+        save_figure(fig, Path("figures/flash_order_four"))
+
+
+def plot_index(results, labels):
+    """Plot signed against absolute modulation index for each baseline."""
+    import matplotlib.pyplot as plt
+
+    from thesis.plotting import (
+        FIRST_EXIT_COLOR,
+        OBSERVED_COLOR,
+        PERIOD_COLORS,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        save_figure,
+    )
+
+    colors = {"First": FIRST_EXIT_COLOR, "Later": PERIOD_COLORS["after exit"]}
+    names = {"First": "first post-exit", "Later": "later post-exit"}
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(11, 9.6), sharex=True, sharey=True)
+        fig.subplots_adjust(hspace=0.24, wspace=0.16)
+        for row, base in enumerate(("Shared", "Local")):
+            for col, group in enumerate((labels[:-2], labels[-2:])):
+                ax = axes[row, col]
+                ax.plot([0, 1], [0, 1], color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+                ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+                for label in group:
+                    est, ci, *_ = results[base, label]
+                    x, y = est[:2]
+                    c = colors.get(label, OBSERVED_COLOR)
+                    ax.errorbar(
+                        x,
+                        y,
+                        xerr=[[x - ci[0, 0]], [ci[1, 0] - x]],
+                        yerr=[[y - ci[0, 1]], [ci[1, 1] - y]],
+                        fmt="o",
+                        ms=7,
+                        color=c,
+                        lw=1.2,
+                    )
+                    ax.annotate(
+                        names.get(label, label + " ms"),
+                        (x, y),
+                        positions[row, label],
+                        color=c,
+                        ha="center",
+                        va="center",
+                        arrowprops=dict(arrowstyle="-", color=c, lw=0.7, shrinkB=6),
+                    )
+                ax.set(xlim=(0, 1.03), ylim=(-0.46, 0.96))
+            axes[row, 0].set_ylabel(
+                "mean signed modulation index\n(baseline: before the "
+                + ("first flash)" if not row else "same flash)")
+            )
+        for ax in axes[1]:
+            ax.set_xlabel("mean absolute modulation index")
+        label_panels(axes.flat, x=-0.1, y=1.02, size=17)
+        save_figure(fig, Path("figures/flash_modulation"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--extract", action="store_true")
@@ -635,6 +765,7 @@ def main():
         print(key, np.round(estimate, 4))
     Path("figures").mkdir(exist_ok=True)
     plot_order_ifi(data, mice)
+    plot_order_four(data, mice)
     plot_order_psth(data, mice, results["Order", "Windows"][0])
     plot(results, mice)
 
@@ -733,80 +864,10 @@ def plot(results, mice):
             if label != "First minus later"
         },
     )
-    plt.rcParams.update(
-        {
-            "font.size": 9,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "svg.fonttype": "none",
-            "axes.labelcolor": "#243443",
-            "text.color": "#243443",
-        }
-    )
     labels = [
         label for b, label in results if b == "Shared" and label != "First minus later"
     ]
-    colors = dict(
-        zip(
-            labels,
-            [
-                "#245898",
-                "#008378",
-                "#8c4e94",
-                "#bc540c",
-                "#52652e",
-                "#2361a1",
-                "#b64b25",
-            ],
-            strict=True,
-        )
-    )
-    fig, axes = plt.subplots(2, 2, figsize=(8.5, 7.3), layout="constrained")
-    for row, base in enumerate(("Shared", "Local")):
-        for col, group in enumerate((labels[:-2], labels[-2:])):
-            ax = axes[row, col]
-            ax.plot([0, 1], [0, 1], color=".65", lw=0.9, ls="--")
-            ax.axhline(0, color=".65", lw=0.8)
-            ax.set(
-                xlim=(0, 1.03),
-                ylim=(-0.46, 0.96),
-                xlabel="Mean absolute MI",
-                ylabel="Mean signed MI",
-            )
-            ax.set_title(
-                ("Trial-first baseline" if not row else "Local baseline")
-                + "  ·  "
-                + ("IFI (ms)" if not col else "Flash order"),
-                fontsize=10,
-                pad=9,
-            )
-            for label in group:
-                est, ci, individual, _ = results[base, label]
-                x, y = est[:2]
-                c = colors[label]
-                ax.errorbar(
-                    x,
-                    y,
-                    xerr=[[x - ci[0, 0]], [ci[1, 0] - x]],
-                    yerr=[[y - ci[0, 1]], [ci[1, 1] - y]],
-                    color=c,
-                    alpha=0.45,
-                    lw=1.1,
-                )
-                ax.scatter(x, y, color=c, s=36, edgecolor="white", lw=0.7, zorder=4)
-                tx, ty = positions[row, label]
-                ax.annotate(
-                    label,
-                    (x, y),
-                    (tx, ty),
-                    color=c,
-                    ha="center",
-                    va="center",
-                    weight="bold",
-                    arrowprops=dict(arrowstyle="-", color=c, lw=0.8, shrinkB=5),
-                )
-    label_panels(axes.flat, x=-0.16, y=1.03)
-    fig.savefig("figures/flash_modulation.svg")
+    plot_index(results, labels)
     fig, axes = plt.subplots(1, 2, figsize=(9, 4.4), layout="constrained")
     for ax, idx, title in zip(
         axes,

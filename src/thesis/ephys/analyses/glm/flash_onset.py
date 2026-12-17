@@ -204,90 +204,56 @@ def main():
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 10,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_effects,
+        mouse_lines,
+        save_figure,
     )
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.55))
-    fig.subplots_adjust(left=0.064, right=0.985, bottom=0.225, top=0.82, wspace=0.5)
-    blue, green = "#0072B2", "#009E73"
-    colors = [green, blue, green, "black"]
-    titles = ["Movement onset", "Exit alignment", "Onset alignment", "Held-out trials"]
-    for ax, letter, c, title in zip(axes, "abcd", colors, titles, strict=True):
-        ax.text(-0.21, 1.12, letter, weight="bold", fontsize=15, transform=ax.transAxes)
-        ax.text(0, 1.10, title, weight="bold", color=c, transform=ax.transAxes)
-    a, b, c, d = axes
-    edges = np.arange(-250, 201, 25)
-    hist = []
+
+    edges = np.arange(-250, 176, 25)
     curves = np.array(report["curves"])
-    results = report["results"]["primary"]
-    a.axvline(0, color=".7", lw=0.8)
-    d.axhline(0, color=".7", lw=0.8)
-    for i, (m, marker, ls) in enumerate(
-        zip(report["mice"], "s^D", [":", "--", "-."], strict=True)
-    ):
+    hist = []
+    for m in report["mice"]:
         h = []
         for row in report["sessions"]:
             if row["mouse"] == m:
                 x = [v for v in row["onsets"].values() if v is not None]
                 h.append(np.histogram(x, edges)[0] * 100 / len(x))
         hist.append(np.mean(h, axis=0))
-        a.plot(edges[:-1] + 12.5, hist[-1], color=green, lw=1, ls=ls, alpha=0.75)
-        for j, ax in enumerate([b, c]):
-            ax.plot(
-                GRID,
-                curves[i, j],
-                marker=marker,
-                ls=ls,
-                ms=3,
-                color=colors[j + 1],
-                alpha=0.65,
-                lw=1,
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(11.5, 8.2))
+        fig.subplots_adjust(hspace=0.42, wspace=0.34)
+        a, b, c, d = axes.flat
+        c.sharey(b)
+        mouse_lines(a, edges[:-1] + 12.5, hist, report["mice"])
+        a.set(
+            xlabel="movement onset from exit (ms)", ylabel="trials (%)", ylim=(0, None)
+        )
+        for j, ax in enumerate((b, c)):
+            mouse_lines(ax, GRID, curves[:, j], report["mice"])
+            ax.set(
+                xlabel=f"flash time from {['exit', 'movement onset'][j]} (ms)",
+                ylabel="post- minus pre-flash firing\n(÷ mean rate)",
             )
-        d.plot(
-            np.array([0, 1]) + (i - 1) * 0.075,
-            [results[k]["mice"][i] for k in ("exit", "onset")],
-            color="black",
-            marker=marker,
-            ls=ls,
-            ms=5,
-            lw=1,
+        for ax in (a, b, c):
+            ax.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+            ax.set_xticks([-200, -100, 0, 100, 200])
+        s = report["results"]["primary"]
+        keys = ["exit", "onset"]
+        d.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        mouse_effects(
+            d,
+            [s[k]["mice"] for k in keys],
+            report["mice"],
+            intervals=[s[k]["ci"] for k in keys],
         )
-    a.plot(edges[:-1] + 12.5, np.mean(hist, axis=0), lw=2.5, color=green)
-    a.set(
-        xlabel="Time from exit (ms)",
-        ylabel="Detected trials (%)",
-        xticks=[-200, -100, 0, 100, 200],
-        ylim=(0, None),
-    )
-    for j, ax in enumerate([b, c]):
-        ax.axvline(0, color=".7", lw=0.8)
-        ax.plot(GRID, curves.mean(0)[j], color=colors[j + 1], lw=2.5)
-        ax.set(
-            xticks=[-200, -100, 0, 100, 200],
-            ylim=(curves.min() - 0.025, curves.max() + 0.025),
-            xlabel=["Flash time from exit (ms)", "Flash time from onset (ms)"][j],
-            ylabel="Post − pre (normalized rate)",
-        )
-    for i, k in enumerate(["exit", "onset"]):
-        d.plot([i + 0.21] * 2, results[k]["ci"], lw=1.4, color=colors[i + 1])
-        d.plot(i + 0.21, results[k]["mean"], "o", color=colors[i + 1])
-    d.set(
-        xticks=[0.08, 1.08],
-        xticklabels=["Exit", "Onset"],
-        xlim=(-0.25, 1.43),
-        ylabel="Error reduction (%)",
-    )
-    for tick, col in zip(d.get_xticklabels(), colors[1:3], strict=True):
-        tick.set_color(col)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/flash_onset.svg")
-    plt.close(fig)
+        d.set_xticks([0.1, 1.1], ["time from\nexit", "time from\nmovement onset"])
+        d.set_ylabel("reduction of held-out error (%)")
+        label_panels(axes.flat, x=-0.2, y=1.03, size=17)
+        save_figure(fig, Path("figures/flash_onset"))
 
 
 if __name__ == "__main__":

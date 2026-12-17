@@ -32,11 +32,11 @@ import numpy as np
 
 from thesis.ephys.analyses.glm.exit_models import USE, design, fit_session
 from thesis.ephys.analyses.glm.flash_speed import summary
-from thesis.plotting import mouse_marker
+from thesis.plotting import PERIOD_COLORS, mouse_marker
 
 ROOT = Path("results")
 LAGS = np.arange(-20, 120)  # 1 ms bins
-PORT, EXIT = "#D55E00", "#009E73"
+PORT, EXIT = PERIOD_COLORS.values()
 GAPS = (100, 140)  # flashes are on a 40 ms grid: gaps of >=120 and >=160 ms
 PERIODS = dict(
     port=(-560, -120),
@@ -269,165 +269,106 @@ def show(report):
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 11,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        save_figure,
     )
-    markers = [mouse_marker(m) for m in report["mice"]]
+
     colors = dict(port=PORT, exit=EXIT)
-    names = dict(port="in-port", exit="post-exit")
-    res = report["isolated"]["100"]
-    fig = plt.figure(figsize=(11, 6.6))
-    top = fig.add_gridspec(1, 4, left=0.075, right=0.985, top=0.93, bottom=0.59)
-    low = fig.add_gridspec(
-        1,
-        3,
-        left=0.075,
-        right=0.985,
-        top=0.43,
-        bottom=0.12,
-        wspace=0.42,
-        width_ratios=[1, 1.35, 1],
-    )
-    keep = LAGS >= -20
-    first = None
-    for j, mouse in enumerate(report["mice"]):
-        ax = fig.add_subplot(top[j], sharex=first, sharey=first)
-        first = first or ax
-        ax.axhline(0, color=".75", lw=0.8)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        for p in ("port", "exit"):
-            y, lo, hi = (
-                np.convolve(v, np.ones(5) / 5, "same")[keep]
-                for v in (res["curves"][p][j], *np.array(res["curve_ci"][p])[:, j])
-            )
-            ax.fill_between(
-                LAGS[keep][2:-2], lo[2:-2], hi[2:-2], color=colors[p], alpha=0.2, lw=0
-            )
-            ax.plot(LAGS[keep][2:-2], y[2:-2], color=colors[p], lw=1.8)
-        n = [sum(res["counts"][mouse][p]) for p in ("port", "exit")]
-        ax.set_title(mouse, loc="left", size=11, weight="bold")
-        ax.text(
-            0.98,
-            0.93,
-            f"{n[0]} flashes",
-            color=PORT,
-            transform=ax.transAxes,
-            ha="right",
-            size=9.5,
-        )
-        ax.text(
-            0.98,
-            0.84,
-            f"{n[1]} flashes",
-            color=EXIT,
-            transform=ax.transAxes,
-            ha="right",
-            size=9.5,
-        )
-        ax.set(xlim=(-20, 120), xticks=[0, 40, 80, 120], xlabel="time from flash (ms)")
-        if j:
-            ax.tick_params(labelleft=False)
-        else:
-            ax.set_ylabel("response above no-flash trials\n(÷ unit mean rate)")
-            ax.text(
-                0.42, 0.66, "in-port", color=PORT, transform=ax.transAxes, weight="bold"
-            )
-            ax.text(
-                0.42,
-                0.56,
-                "post-exit",
-                color=EXIT,
-                transform=ax.transAxes,
-                weight="bold",
-            )
-            ax.text(-0.3, 1.08, "a", transform=ax.transAxes, weight="bold", size=15)
+    res, wide = report["isolated"]["100"], report["isolated"]["140"]
+    smooth = np.ones(5) / 5
 
     def points(ax, x, values, ci, color):
-        for j, v in enumerate(values):
-            at = x + (j - 1.5) * 0.13
+        for j, (m, v) in enumerate(zip(report["mice"], values, strict=True)):
+            at = x + (j - 1.5) * 0.15
             if ci is not None:
-                ax.plot([at, at], ci[j], color=color, lw=1.2)
-            ax.plot(at, v, markers[j], color=color, ms=6)
+                ax.vlines(at, *ci[j], color=color, lw=1.5)
+            ax.plot(at, v, mouse_marker(m), mfc="white", mec=color, mew=1.6, ms=8)
 
-    ax = fig.add_subplot(low[0])
-    for x, p in enumerate(("port", "exit")):
-        points(ax, x, res["rise_ms"][p], res["rise_ci"][p], colors[p])
-    for j in range(4):
-        ax.plot(
-            np.arange(2) + (j - 1.5) * 0.13,
-            [res["rise_ms"][p][j] for p in ("port", "exit")],
-            color=".7",
-            lw=0.8,
-            zorder=0,
+    with plt.rc_context(SLIDE_STYLE):
+        fig = plt.figure(figsize=(13, 7.8))
+        top = fig.add_gridspec(1, 4, top=0.94, bottom=0.6, left=0.07, right=0.99)
+        low = fig.add_gridspec(
+            1,
+            3,
+            top=0.42,
+            bottom=0.1,
+            left=0.07,
+            right=0.99,
+            wspace=0.45,
+            width_ratios=[1, 1.5, 1.1],
         )
-    ax.set(
-        xticks=[0, 1],
-        xlim=(-0.45, 1.45),
-        ylim=(0, None),
-        ylabel="time to half of peak (ms)",
-    )
-    ax.set_xticklabels(names.values())
-    for tick, c in zip(ax.get_xticklabels(), colors.values(), strict=True):
-        tick.set_color(c)
-    for j, mouse in enumerate(report["mice"]):
-        ax.plot(
-            0.06 + 0.5 * (j % 2),
-            0.16 - 0.1 * (j // 2),
-            markers[j],
-            color=".3",
-            ms=5,
-            transform=ax.transAxes,
+        traces = top.subplots(sharex=True, sharey=True)
+        for j, (ax, mouse) in enumerate(zip(traces, report["mice"], strict=True)):
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            for p, color in colors.items():
+                y, lo, hi = (
+                    np.convolve(v, smooth, "same")[2:-2]
+                    for v in (res["curves"][p][j], *np.array(res["curve_ci"][p])[:, j])
+                )
+                ax.fill_between(LAGS[2:-2], lo, hi, color=color, alpha=0.2, lw=0)
+                ax.plot(LAGS[2:-2], y, color=color, lw=2.2)
+            ax.set_title(mouse, pad=8)
+            ax.set(xlim=(-20, 120), xticks=[0, 50, 100], xlabel="time from flash (ms)")
+        traces[0].set_ylabel("firing above no-flash\ntrials (÷ mean rate)")
+        for k, (label, color) in enumerate(
+            zip(["in-port", "post-exit"], colors.values())
+        ):
+            traces[0].text(
+                0.97,
+                0.97 - 0.12 * k,
+                label,
+                color=color,
+                ha="right",
+                va="top",
+                transform=traces[0].transAxes,
+            )
+        b, c, d = low.subplots()
+        for j in range(4):
+            b.plot(
+                np.arange(2) + (j - 1.5) * 0.15,
+                [res["rise_ms"][p][j] for p in colors],
+                color=REFERENCE_COLOR,
+                lw=0.9,
+                zorder=0,
+            )
+        for x, (p, color) in enumerate(colors.items()):
+            points(b, x, res["rise_ms"][p], res["rise_ci"][p], color)
+        b.set_xticks([0, 1], ["in-port", "post-exit"])
+        b.set(
+            xlim=(-0.45, 1.45), ylim=(0, None), ylabel="time to half of the peak (ms)"
         )
-        ax.text(
-            0.11 + 0.5 * (j % 2),
-            0.16 - 0.1 * (j // 2),
-            mouse,
-            color=".3",
-            size=9,
-            va="center",
-            transform=ax.transAxes,
+        for ax in (c, d):
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        points(c, 0, res["control"]["mice"], res["control_ci"], OBSERVED_COLOR)
+        points(c, 1, res["shift"]["mice"], res["shift_ci"], OBSERVED_COLOR)
+        points(c, 2, wide["shift"]["mice"], wide["shift_ci"], OBSERVED_COLOR)
+        c.set_xticks(
+            range(3),
+            [
+                "late minus early\nin-port flashes",
+                "post-exit\nminus in-port",
+                "the same,\ngaps ≥ 160 ms",
+            ],
         )
-    ax.text(-0.3, 1.08, "b", transform=ax.transAxes, weight="bold", size=15)
-
-    ax = fig.add_subplot(low[1])
-    ax.axhline(0, color=".75", lw=0.8)
-    wide = report["isolated"]["140"]
-    points(ax, 0, res["control"]["mice"], res["control_ci"], ".55")
-    points(ax, 1, res["shift"]["mice"], res["shift_ci"], "k")
-    points(ax, 2, wide["shift"]["mice"], wide["shift_ci"], "k")
-    ax.set(
-        xticks=range(3),
-        xlim=(-0.45, 2.45),
-        ylabel="change in early − late response\n(÷ unit mean rate)",
-    )
-    ax.set_xticklabels(
-        [
-            "second − first half\nin-port",
-            "post-exit − in-port\ngaps ≥ 120 ms",
-            "post-exit − in-port\ngaps ≥ 160 ms",
-        ],
-        size=9.5,
-    )
-    ax.text(-0.22, 1.08, "c", transform=ax.transAxes, weight="bold", size=15)
-
-    ax = fig.add_subplot(low[2])
-    ax.axhline(0, color=".75", lw=0.8)
-    null = np.array(report["null"]["simulated"])
-    points(ax, 0, null.mean(0), np.percentile(null, [2.5, 97.5], 0).T, ".55")
-    points(ax, 1, report["null"]["model"]["mice"], None, "k")
-    ax.set(xticks=[0, 1], xlim=(-0.45, 1.45), ylabel="change in early − late kernel")
-    ax.set_xticklabels(
-        ["simulation with\none flash kernel", "recorded\ndata"], size=9.5
-    )
-    ax.text(-0.3, 1.08, "d", transform=ax.transAxes, weight="bold", size=15)
-    fig.savefig("figures/exit_controls.svg")
-    plt.close(fig)
+        c.set(
+            xlim=(-0.45, 2.45),
+            ylabel="change of early minus late\nresponse (÷ mean rate)",
+        )
+        null = np.array(report["null"]["simulated"])
+        points(d, 0, null.mean(0), np.percentile(null, [2.5, 97.5], 0).T, "0.5")
+        points(d, 1, report["null"]["model"]["mice"], None, OBSERVED_COLOR)
+        d.set_xticks([0, 1], ["simulated,\none kernel", "recorded"])
+        d.set(
+            xlim=(-0.45, 1.45),
+            ylabel="change of early minus late\nkernel (÷ mean rate)",
+        )
+        label_panels([traces[0], b, c, d], x=-0.27, y=1.04, size=17)
+        save_figure(fig, Path("figures/exit_controls"))
 
 
 if __name__ == "__main__":

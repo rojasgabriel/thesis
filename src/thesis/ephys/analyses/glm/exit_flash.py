@@ -186,86 +186,66 @@ def main():
 def plot(report):
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update(
-        {
-            "font.family": "Arial",
-            "font.size": 10,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        CONCEPT_COLORS,
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_curves,
+        mouse_effects,
+        save_figure,
     )
-    blue, green = "#0072B2", "#009E73"
-    fig, (a, b, c) = plt.subplots(
-        1, 3, figsize=(11, 3.85), gridspec_kw={"width_ratios": [1.65, 1, 1]}
-    )
-    fig.subplots_adjust(left=0.074, right=0.982, bottom=0.215, top=0.8, wspace=0.42)
-    for ax, letter, title in zip(
-        [a, b, c],
-        "abc",
-        ["Exit-aligned activity", "Rise around exit", "Adjusted flash effect"],
-        strict=True,
-    ):
-        ax.text(-0.18, 1.15, letter, transform=ax.transAxes, weight="bold", fontsize=15)
-        ax.text(0, 1.15, title, transform=ax.transAxes, weight="bold")
+
+    blue = CONCEPT_COLORS["visual"]
     traces = np.array(report["traces"])
     t = np.arange(-245, 200, 10)
-    a.axvspan(-120, -30, color=blue, alpha=0.08, lw=0)
-    a.axvline(0, color=".55", lw=1)
-    for i, (name, color) in enumerate([("Flash", blue), ("No flash", green)]):
-        a.text(
-            0.53 + i * 0.22,
-            1.035,
-            name,
-            color=color,
-            transform=a.transAxes,
-            weight="bold",
+    with plt.rc_context(SLIDE_STYLE):
+        fig, (a, b, c) = plt.subplots(
+            1, 3, figsize=(13, 4.6), gridspec_kw={"width_ratios": [1.6, 1, 1]}
         )
-        for j, ls in enumerate(["-", ":", "--", "-."]):
-            a.plot(t, traces[j, i], color=color, alpha=0.4, lw=0.8, ls=ls)
-        a.plot(t, traces[:, i].mean(0), color=color, lw=2.2)
-    a.set(
-        xlim=(-250, 200),
-        xticks=[-200, -100, 0, 100, 200],
-        xlabel="Time from center exit (ms)",
-        ylabel="Normalized firing rate",
-    )
-    for ax, keys, labels, colors, ylabel in [
-        (
-            b,
-            ["no_flash", "flash"],
-            ["No flash", "Flash"],
-            [green, blue],
-            "Post − baseline",
-        ),
-        (
-            c,
-            ["in_port", "adjusted"],
-            ["In port", "At exit"],
-            ["black", "black"],
-            "Flash − no flash (rise)",
-        ),
-    ]:
-        ax.axhline(0, color=".65", lw=0.9)
-        for j, (marker, ls) in enumerate(
-            zip("os^D", ["-", ":", "--", "-."], strict=True)
-        ):
-            x = np.arange(2) + (j - 1.5) * 0.052
-            y = [report["effects"][k]["mice"][j] for k in keys]
-            ax.plot(x, y, ls=ls, color=".4", lw=1)
-            ax.scatter(x, y, c=colors, s=23, marker=marker, zorder=3)
-        for i, k in enumerate(keys):
-            value = report["effects"][k]
-            ax.plot([i + 0.21] * 2, value["ci"], color=colors[i], lw=1.8)
-            ax.plot(i + 0.21, value["mean"], "o", color=colors[i], ms=6)
-        ax.set(
-            xticks=[0.07, 1.07], xticklabels=labels, xlim=(-0.25, 1.44), ylabel=ylabel
+        fig.subplots_adjust(wspace=0.5)
+        a.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        for i, color in enumerate([blue, OBSERVED_COLOR]):
+            mouse_curves(a, t, traces[:, i], color)
+        top = a.get_ylim()[1]
+        a.plot([-120, -30], [top, top], color=blue, lw=5, solid_capstyle="butt")
+        a.text(-245, top, "flash here", color=blue, va="center")
+        a.text(-245, top * 0.93, "no flash here", va="center")
+        a.set(
+            xlim=(-250, 200),
+            xticks=[-200, -100, 0, 100, 200],
+            xlabel="time from exit (ms)",
+            ylabel="firing rate (÷ mean rate)",
         )
-        for tick, color in zip(ax.get_xticklabels(), colors, strict=True):
-            tick.set_color(color)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/exit_flash.svg")
-    plt.close(fig)
+        e = report["effects"]
+        for ax, keys, ticks, label in [
+            (
+                b,
+                ["no_flash", "flash"],
+                ["no flash", "flash"],
+                "rise around the exit\n(÷ mean rate)",
+            ),
+            (
+                c,
+                ["in_port", "adjusted"],
+                ["320 ms\nearlier", "at the\nexit"],
+                "rise, flash minus no flash\n(÷ mean rate)",
+            ),
+        ]:
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            mouse_effects(
+                ax,
+                [e[k]["mice"] for k in keys],
+                report["mice"],
+                intervals=[e[k]["ci"] for k in keys],
+            )
+            ax.set_xticks([0.1, 1.1], ticks)
+            ax.set_ylabel(label)
+        b.get_xticklabels()[1].set_color(blue)
+        label_panels([a], x=-0.17, y=1.03, size=17)
+        label_panels([None, b, c], x=-0.34, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_flash"))
 
 
 if __name__ == "__main__":

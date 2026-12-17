@@ -370,93 +370,58 @@ def plan(groups):
 def plot(result):
     import matplotlib.pyplot as plt
 
-    from thesis.plotting import label_panels
+    from thesis.plotting import (
+        FIRST_EXIT_COLOR,
+        PERIOD_COLORS,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_curves,
+        mouse_lines,
+        save_figure,
+    )
 
-    with plt.rc_context(
-        {
-            "font.family": "Arial",
-            "font.size": 11,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "svg.fonttype": "none",
-        }
-    ):
-        fig, axes = plt.subplots(2, 2, figsize=(10.3, 7.6), sharex=True)
-        fig.subplots_adjust(
-            left=0.115, right=0.98, top=0.91, bottom=0.1, hspace=0.42, wspace=0.28
-        )
-        names = ["in port", "first after exit", "later after exit"]
-        colors = ["#D55E00", "#009E73", "#005A43"]
-        for col, (key, title) in enumerate(
-            [("rise", "rise from pre-flash rate"), ("post", "post-flash rate")]
-        ):
-            ax = axes[0, col]
-            ax.set_title(title, weight="bold")
-            y = np.array(result[key]["mouse_means"])
-
-            def labels(ax, end, names, colors, spacing):
-                pos = -np.inf
-                for i in np.argsort(end):
-                    pos = max(pos + spacing, end[i])
-                    ax.annotate(
-                        names[i],
-                        (120, end[i]),
-                        (132, pos),
-                        color=colors[i],
-                        va="center",
-                        fontsize=10,
-                        arrowprops=dict(arrowstyle="-", color=colors[i], lw=0.8),
-                    )
-                ax.set_ylim(top=max(ax.get_ylim()[1], pos + spacing * 0.6))
-
-            for i, c in enumerate(colors):
-                ax.plot(IFI, y[:, :, i].T, color=c, alpha=0.2, lw=1)
-                ax.plot(IFI, y[:, :, i].mean(0), color=c, lw=2.3, marker="o", ms=4)
-            labels(ax, y.mean(0)[-1], names, colors, 0.09)
-            ax.set_ylabel("normalized rate change" if col == 0 else "normalized rate")
-        y = np.array(result["rise"]["mouse_means"])
-        for ax, values, title in zip(
-            axes[1],
-            [(y[:, :, 1] + y[:, :, 2]) / 2 - y[:, :, 0], y[:, :, 1] - y[:, :, 2]],
-            ["post-exit average minus in port", "first minus later after exit"],
+    inside, after = PERIOD_COLORS.values()
+    names = ["in-port", "first post-exit", "later post-exit"]
+    colors = [inside, FIRST_EXIT_COLOR, after]
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(2, 2, figsize=(12, 8.4))
+        fig.subplots_adjust(hspace=0.42, wspace=0.58)
+        for ax, key, label in zip(
+            axes[0],
+            ["rise", "post"],
+            [
+                "post- minus pre-flash firing\n(÷ mean rate)",
+                "post-flash firing (÷ mean rate)",
+            ],
             strict=True,
         ):
-            ax.set_title(title, weight="bold")
-            ax.set(xlabel="preceding IFI (ms)", ylabel="difference in rise")
-            for m, v in zip(result["mice"], values, strict=True):
-                marker, ls = {
-                    "GRB006": ("o", "-"),
-                    "GRB064": ("^", "--"),
-                    "GRB061": ("s", ":"),
-                    "GRB068": ("D", "-."),
-                }[m]
-                ax.plot(
-                    IFI,
-                    v,
-                    marker=marker,
-                    ls=ls,
-                    color="#0072B2",
-                    mfc="white",
-                    lw=1.2,
-                    ms=5,
-                )
-            ax.plot(IFI, values.mean(0), color="black", lw=2.3)
-            labels(
-                ax,
-                np.r_[values[:, -1], values.mean(0)[-1]],
-                result["mice"] + ["mean"],
-                ["#0072B2"] * len(values) + ["black"],
-                0.075,
-            )
+            y = np.array(result[key]["mouse_means"])
+            ends = [
+                mouse_curves(ax, IFI, y[:, :, i], c)[-1] for i, c in enumerate(colors)
+            ]
+            ax.set_ylabel(label)
+            if key == "rise":
+                height = -np.inf
+                gap = 0.09 * np.ptp(ax.get_ylim())
+                for i in np.argsort(ends):
+                    height = max(height + gap, ends[i])
+                    ax.text(123, height, names[i], color=colors[i], va="center")
+        y = np.array(result["rise"]["mouse_means"])
+        for ax, values, label in zip(
+            axes[1],
+            [(y[:, :, 1] + y[:, :, 2]) / 2 - y[:, :, 0], y[:, :, 1] - y[:, :, 2]],
+            ["post-exit minus in-port", "first minus later post-exit"],
+            strict=True,
+        ):
+            mouse_lines(ax, IFI, values, result["mice"])
+            ax.set_ylabel(f"{label}\n(÷ mean rate)")
         for ax in axes.flat:
-            ax.set(xlim=(34, 174), xticks=IFI)
-            ax.tick_params(labelbottom=True)
+            ax.set(xlim=(34, 126), xticks=IFI, xlabel="inter-flash interval (ms)")
             if ax.get_ylim()[0] < 0:
-                ax.axhline(0, color="#A6A6A6", lw=0.8, ls="--", zorder=0)
-        label_panels(axes.flat, x=-0.14, y=1.06)
-        Path("figures").mkdir(exist_ok=True)
-        fig.savefig("figures/flash_context.svg")
-        plt.close(fig)
+                ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        label_panels(axes.flat, x=-0.2, y=1.03, size=17)
+        save_figure(fig, Path("figures/flash_context"))
 
 
 def main():

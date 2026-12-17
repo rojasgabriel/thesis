@@ -311,64 +311,64 @@ def main(n_boot=2000):
 def plot(report):
     import matplotlib.pyplot as plt
 
-    from thesis.ephys.analyses.glm.exit_controls import EXIT, PORT
-    from thesis.plotting import mouse_marker
-
-    plt.rcParams.update(
-        {
-            "font.family": ["Arial", "Liberation Sans", "DejaVu Sans"],
-            "font.size": 11,
-            "svg.fonttype": "none",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-        }
+    from thesis.plotting import (
+        OBSERVED_COLOR,
+        REFERENCE_COLOR,
+        SLIDE_STYLE,
+        label_panels,
+        mouse_marker,
+        save_figure,
     )
-    fig, axes = plt.subplots(3, 3, figsize=(10, 9.2), sharey="row")
-    fig.subplots_adjust(
-        left=0.1, right=0.98, top=0.95, bottom=0.07, hspace=0.45, wspace=0.14
-    )
-    for j, (m, r) in enumerate(sorted(report.items())):
-        ax, t = axes[0, j], np.array(r["t"])
-        ax.axhline(0, color=".75", lw=0.8)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        low, middle, high = np.array(r["score"])
-        ax.fill_between(t, low, high, color="k", alpha=0.18, lw=0)
-        ax.plot(t, middle, color="k", lw=1.8)
-        ax.set_title(m, loc="left", size=11, weight="bold")
-        ax.set(xlim=(-400, 170), xticks=[-400, -200, 0], xlabel="time from exit (ms)")
 
-        ax = axes[1, j]
-        ax.axhspan(*r["port"][1:], color=PORT, alpha=0.18, lw=0)
-        ax.axvline(0, color=".4", lw=0.9, ls="--")
-        for x, (v, a, b) in zip(BINS[:-1] + 20, r["curve"], strict=True):
-            c = EXIT if x > 0 else PORT
-            ax.plot([x, x], [a, b], color=c, lw=1.2)
-            ax.plot(x, v, mouse_marker(m), color=c, ms=5.5)
-        ax.set(
-            xlim=(-400, 170), xticks=[-400, -200, 0], xlabel="flash time from exit (ms)"
-        )
+    with plt.rc_context(SLIDE_STYLE):
+        fig, axes = plt.subplots(3, 3, figsize=(12, 10.6), sharey="row")
+        fig.subplots_adjust(hspace=0.42, wspace=0.14)
+        for j, (m, r) in enumerate(sorted(report.items())):
+            marker = mouse_marker(m)
+            ax, t = axes[0, j], np.array(r["t"])
+            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            low, middle, high = np.array(r["score"])
+            ax.fill_between(t, low, high, color=OBSERVED_COLOR, alpha=0.18, lw=0)
+            ax.plot(t, middle, color=OBSERVED_COLOR, lw=2.2)
+            ax.set_title(m, pad=8)
+            ax.set(xlabel="time from exit (ms)")
 
-        ax = axes[2, j]
-        ax.axhspan(*r["port"][1:], color=PORT, alpha=0.18, lw=0)
-        for x, n, _, v, a, b, *_ in r["by_score"]:
-            ax.plot([x, x], [a, b], color=PORT, lw=1.5)
-            ax.plot(x, v, mouse_marker(m), color=PORT, ms=6.5)
-            ax.text(x, b + 0.04, n, ha="center", size=9, color=PORT)
-        ax.set(
-            xlim=(-0.45, 1.25),
-            xticks=[0, 0.5, 1],
-            xlabel="withdrawal score at the flash",
+            ax = axes[1, j]
+            ax.axhspan(*r["port"][1:], color=OBSERVED_COLOR, alpha=0.12, lw=0)
+            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
+            for x, (v, a, b) in zip(BINS[:-1] + 20, r["curve"], strict=True):
+                ax.vlines(x, a, b, color=OBSERVED_COLOR, lw=1.4)
+                ax.plot(x, v, marker, mfc="white", mec=OBSERVED_COLOR, mew=1.5, ms=6.5)
+            ax.set(xlabel="flash time from exit (ms)")
+            for ax in axes[:2, j]:
+                ax.set(xlim=(-400, 170), xticks=[-400, -200, 0])
+
+            ax = axes[2, j]
+            ax.axhspan(*r["port"][1:], color=OBSERVED_COLOR, alpha=0.12, lw=0)
+            for x, n, _, v, a, b, *_ in r["by_score"]:
+                ax.vlines(x, a, b, color=OBSERVED_COLOR, lw=1.8)
+                ax.plot(x, v, marker, mfc="white", mec=OBSERVED_COLOR, mew=1.6, ms=9)
+                ax.text(x, b + 0.04, n, ha="center", fontsize=12)
+            ax.set(
+                xlim=(-0.45, 1.25),
+                xticks=[0, 0.5, 1],
+                xlabel="withdrawal score at the flash",
+            )
+        axes[2, 0].margins(y=0.1)
+        axes[0, 0].set_ylabel("withdrawal score")
+        axes[1, 0].set_ylabel("response 20-40 ms\nafter flash (÷ mean rate)")
+        axes[2, 0].set_ylabel("response, last 80 ms\nbefore exit (÷ mean rate)")
+        axes[1, 0].text(
+            0.04,
+            0.95,
+            "band: earlier\nin-port flashes",
+            va="top",
+            fontsize=12,
+            transform=axes[1, 0].transAxes,
         )
-    axes[0, 0].set_ylabel("withdrawal score\n(median trial, middle 50%)")
-    axes[1, 0].set_ylabel("response 20–40 ms after flash\n(÷ unit mean rate)")
-    axes[2, 0].set_ylabel("response, flashes in the last\n80 ms before exit")
-    axes[1, 0].text(-385, 1.45, "in-port", color=PORT, weight="bold")
-    axes[1, 0].text(-385, 1.27, "post-exit", color=EXIT, weight="bold")
-    for ax, letter in zip(axes[:, 0], "abc", strict=True):
-        ax.text(-0.28, 1.07, letter, transform=ax.transAxes, weight="bold", size=15)
-    Path("figures").mkdir(exist_ok=True)
-    fig.savefig("figures/exit_withdrawal.svg")
-    plt.close(fig)
+        label_panels(axes[:, 0], x=-0.26, y=1.03, size=17)
+        save_figure(fig, Path("figures/exit_withdrawal"))
 
 
 if __name__ == "__main__":
