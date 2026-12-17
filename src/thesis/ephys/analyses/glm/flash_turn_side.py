@@ -24,8 +24,9 @@ after the flash); one half of the units sets the bin, the other half is measured
 - own peak: the post-exit peak bin of each side.
 Flashes: gap before the flash >=160 ms; the printed check uses >=120 ms.
 Timing of each side: the time when 25 % of the evoked post-exit spikes have
-arrived (`peaks.evoked_time`), from the raw fit on all units (1-ms bins, the
-first 40 before the flash); draws without a response above noise have no time.
+arrived (`peaks.evoked_time`, `baseline=0`: the fit is flash minus empty slot, so
+the shared baseline cancels), from the raw fit on all units (1-ms bins from -40
+ms); draws without a response above noise have no time.
 Periods: in-port = -480 to -40 ms, late in-port = -120 to -40 ms,
 post-exit = 0 to 160 ms, after exit = 0 to 80 ms. Jump = after exit - late in-port.
 Sampling unit: the mouse. Intervals of one mouse resample trials (`DRAWS`).
@@ -142,7 +143,7 @@ def analyze(events, whole, halves, weights, side, rate, draws, rng):
             values.append(fit(w, halves[[d % len(halves)]]))
             traces.append(solve(x, w, whole))
         shown = np.array([tr[:, PERIODS["post-exit"]].mean(1) for tr in traces])
-        result[name] = np.array(values), evoked_time(shown, 0.25), shown
+        result[name] = np.array(values), evoked_time(shown, 0.25, baseline=0), shown
     return result
 
 
@@ -165,9 +166,9 @@ def contrasts(v):
 
 
 def mouse_job(args):
-    mouse, files, min_slots = args
+    mouse, files, min_slots, local = args
     rng = np.random.default_rng(int(mouse[3:]))
-    events, whole, halves, weights = load(files, rng, min_slots)
+    events, whole, halves, weights = load(files, rng, min_slots, local)
     side, rate = np.zeros((2, len(events)))
     for i, f in enumerate(files):
         lookup = {
@@ -363,12 +364,14 @@ def run(root):
     with Pool(4) as pool:
         demo(pool)
         jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        done = pool.map(mouse_job, [(*j, MIN_SLOTS) for j in jobs])
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False) for j in jobs])
         df = report(done)
         df.to_csv(root / "turn_side.csv", index=False)
         plot(root, done, df)
         print("\ncheck: gaps >=120 ms (the earlier rule)")
-        report(pool.map(mouse_job, [(*j, 3) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, 3, False) for j in jobs]))
+        print("\ncheck: baseline = the 40 ms before each flash")
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True) for j in jobs]))
 
 
 if __name__ == "__main__":

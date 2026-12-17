@@ -13,9 +13,14 @@ the task (stable units of both signs, >=2 Hz, divided by the task mean rate).
 Baseline for replay: the mean of the other replay trains of the session that
 have no flash within the gap at the same time from the first flash of the train.
 Replay flashes with the mouse in the center port are excluded and counted.
+Baseline: every curve (task and replay) is flash minus the no-flash trials or
+trains at the same time, so the shared pre-stimulus baseline (-40 to 0 ms before
+the first flash) cancels and no other baseline is taken off. The rate before
+the first flash of each replay train is in the extracted window (-300 ms on),
+but this difference does not need it.
 Timing: `peaks.evoked_time`, the time to 25% of the evoked spikes (0-80 ms),
-from the raw 1-ms curves. These curves start at -20 ms, so evoked_time removes
-the mean of the 20 ms before the flash, on top of the no-flash baseline above.
+from the raw 1-ms curves. Check `t25_local` removes the mean of the 20 ms before
+the flash (the curves start at -20 ms), the earlier rule.
 The 5-ms boxcar on the plotted curves is for display only.
 Sessions: >=10 isolated replay flashes. Only GRB061 and GRB068 have replay, so
 intervals resample trials within session and no test across mice is possible.
@@ -332,14 +337,19 @@ GROUPS = {
 }
 
 
-def evoked(curve, fraction=0.25, end_ms=80):
+def evoked(curve, fraction=0.25, end_ms=80, baseline=0):
     """`peaks.evoked_time` for curves from LAGS[0]: repeat the 20 bins
-    before the flash to fill its 40 ms baseline (same mean and SD)."""
+    before the flash to fill its 40 ms of noise estimate (same mean and SD).
+
+    The curves are flash minus no-flash trials, so the shared pre-stimulus
+    baseline cancels (`baseline=0`). `baseline=None` takes the mean of the
+    20 ms before the flash instead (the check).
+    """
     from thesis.ephys.analyses.glm.peaks import evoked_time
 
     curve = np.asarray(curve, float)
     return evoked_time(
-        np.concatenate([curve[..., LAGS < 0], curve], -1), fraction, end_ms
+        np.concatenate([curve[..., LAGS < 0], curve], -1), fraction, end_ms, baseline
     )
 
 
@@ -361,6 +371,7 @@ def main(n_boot=2000):
         t50=lambda c: evoked(c, 0.50),
         t25_to70=lambda c: evoked(c, end_ms=70),
         t25_to100=lambda c: evoked(c, end_ms=100),
+        t25_local=lambda c: evoked(c, baseline=None),
     )
 
     def interval(v):

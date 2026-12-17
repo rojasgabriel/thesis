@@ -7,7 +7,12 @@ Units: the >=2 Hz quality-passing units of both signs; each unit is divided by
 its mean rate (`rate`), and units get equal weights. Exclusions: nonfirst
 flashes after >=280 ms gaps, with complete -40 to 120 ms windows through
 response entry and no in-port window crossing exit. Alignment: the flash.
-Baseline: the -40 to 0 ms mean of the same flash, subtracted from each flash.
+Baseline: the pre-stimulus rate of each unit (-40 to 0 ms before the first flash
+of the trial, `peaks.prestim_rate` from `prestim/<session>.npz`), the same for
+both contexts. With it a firing level before the flash that differs from the
+pre-stimulus rate adds to the evoked sum and moves the time; the printed check
+"local_baseline" takes the -40 to 0 ms mean of each flash instead. This data
+has no empty slots, so flash minus empty slot is in `flash_gain_latency`.
 
 Measures, on the raw mean trace (1 ms bins) of each mouse and context:
 - time: `peaks.evoked_time(0.25)`, when 25 % of the evoked spikes from 0 to
@@ -40,6 +45,7 @@ import pandas as pd
 from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
+from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import peaks
 from thesis.plotting import (
     PERIOD_COLORS,
@@ -53,14 +59,15 @@ START_MS = 20
 BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
 METRICS = ["time_ms", "duration_ms", "peak", "mean"]
 CONTEXTS = ["in-port", "post-exit"]
-# analysis: (fraction, end_ms, isolated only)
+# analysis: (fraction, end_ms, isolated only, baseline = 40 ms before each flash)
 CHECKS = {
-    "main": (0.25, 80, False),
-    "isolated": (0.25, 80, True),
-    "fraction_0.10": (0.10, 80, False),
-    "fraction_0.50": (0.50, 80, False),
-    "end_70": (0.25, 70, False),
-    "end_100": (0.25, 100, False),
+    "main": (0.25, 80, False, False),
+    "isolated": (0.25, 80, True, False),
+    "fraction_0.10": (0.10, 80, False, False),
+    "fraction_0.50": (0.50, 80, False, False),
+    "end_70": (0.25, 70, False, False),
+    "end_100": (0.25, 100, False, False),
+    "local_baseline": (0.25, 80, False, True),
 }
 
 
@@ -76,7 +83,7 @@ def window_peak(binned):
 def measure(traces, fraction=0.25, end_ms=80):
     """Return time, duration, peak and mean of raw traces (draw, 1 ms bin)."""
     time, start, stop = (
-        peaks.evoked_time(traces, f, end_ms) for f in (fraction, 0.25, 0.75)
+        peaks.evoked_time(traces, f, end_ms, baseline=0) for f in (fraction, 0.25, 0.75)
     )
     peak = window_peak(traces.reshape(len(traces), -1, 10).mean(-1))
     return np.column_stack([time, stop - start, peak, traces[:, 55:].mean(1)])
@@ -93,11 +100,14 @@ def run(root):
             events[:, :3], np.column_stack([data[k] for k in ("trial", "after", "gap")])
         )
         y = (data["spikes"] / data["rate"][:, None, None]).mean(0) * 1000
-        y -= y[:, :40].mean(1, keepdims=True)
+        session = next(s for s in SESSIONS if s.startswith(f.stem))
+        prestim = peaks.prestim_rate(root / "prestim" / f"{session}.npz").mean()
+        shared, local = y - prestim, y - y[:, :40].mean(1, keepdims=True)
         _, tr = np.unique(tr, return_inverse=True)
         n = tr.max() + 1
         w = np.vstack([np.ones(n), rng.multinomial(n, np.ones(n) / n, 3000)])
-        for label, (fraction, end_ms, isolated) in CHECKS.items():
+        for label, (fraction, end_ms, isolated, own) in CHECKS.items():
+            y = local if own else shared
             values = []
             for j in (0, 1):
                 mask = (gap == 7) & (after == j) & ((nxt > 119) | (not isolated))
@@ -193,7 +203,7 @@ def plot(out, df, curves):
             xlim=(-30, 119),
             xticks=[0, 50, 100],
             xlabel="time from flash (ms)",
-            ylabel="change from pre-flash\n(÷ mean rate)",
+            ylabel="change from pre-stimulus\n(÷ mean rate)",
         )
         for ax, (metric, label) in zip(
             axes[1:],

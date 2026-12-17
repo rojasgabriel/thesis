@@ -197,9 +197,9 @@ def pose_check(f, speed):
 
 
 def mouse_job(args):
-    mouse, files, min_slots = args
+    mouse, files, min_slots, local = args
     rng = np.random.default_rng(int(mouse[3:]))
-    events, whole, halves, weights = load(files, rng, min_slots)
+    events, whole, halves, weights = load(files, rng, min_slots, local)
     side, rate, speed, fast, check = [], [], [], [], []
     for i, f in enumerate(files):
         number = events[events[:, 0] == i, 1]
@@ -476,12 +476,14 @@ def run(root):
     with Pool(4) as pool:
         demo(pool)
         jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        done = pool.map(mouse_job, [(*j, MIN_SLOTS) for j in jobs])
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False) for j in jobs])
         df = report(done)
         df.to_csv(root / "body_speed.csv", index=False)
         plot(root, done, df)
         print("\ncheck: gaps >=120 ms (the earlier rule)")
-        report(pool.map(mouse_job, [(*j, 3) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, 3, False) for j in jobs]))
+        print("\ncheck: baseline = the 40 ms before each flash")
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True) for j in jobs]))
 
 
 if __name__ == "__main__":

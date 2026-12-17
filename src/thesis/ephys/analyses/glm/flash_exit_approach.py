@@ -9,7 +9,11 @@ Hodgkin by the `extract.py` saved there: the main session of each of the 4 mice
 (`MIN_SLOTS`; the printed check uses >=120 ms) and empty flash slots with the same
 rule, complete -40 to 120 ms windows before the response
 entry. Windows may cross the exit. Firing of a unit is divided by its mean rate
-and averaged over units; the mean from -40 to 0 ms is the baseline.
+and averaged over units. Baseline: the pre-stimulus rate of each unit (-40 to 0
+ms before the first flash of the trial, `peaks.prestim_rate`), the same for every
+event; the session x gap terms absorb it, so the response is flash minus empty
+slot at the same 40 ms step (no correction for the offset of up to 40 ms between
+them). The printed check takes the 40 ms before each event instead.
 
 Estimate: one weighted least-squares fit for each mouse at every ms from the
 flash. Session x gap class and the time from the exit (40 ms steps) describe
@@ -46,7 +50,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
-from thesis.ephys.analyses.glm.peaks import PEAK_HALF_MS
+from thesis.ephys.analyses.glm.peaks import PEAK_HALF_MS, prestim_rate
 from thesis.plotting import (
     OBSERVED_COLOR,
     REFERENCE_COLOR,
@@ -133,15 +137,23 @@ def kept(e, min_slots=MIN_SLOTS):
     return (e[:, 5] >= STEPS[0]) & (e[:, 5] < STEPS[-1]) & (e[:, 2] >= min_slots)
 
 
-def load(files, rng, min_slots=MIN_SLOTS):
-    """Return the events of one mouse and the traces of two halves of the units."""
+def load(files, rng, min_slots=MIN_SLOTS, local=False):
+    """Return the events of one mouse and the traces of two halves of the units.
+
+    Baseline: the pre-stimulus rate of each unit (`peaks.prestim_rate`, from
+    `prestim/<session>.npz` beside `sessions`); `local`: the 40 ms before each
+    event instead (the check).
+    """
     events, whole, halves, weights = [], [], [], []
     for i, f in enumerate(files):
         d = np.load(f)
         e = d["events"]
         keep = kept(e, min_slots)
         z = d["spikes"][:, keep].astype(np.float32) * 1000 / d["rate"][:, None, None]
-        z -= z[..., :40].mean(-1, keepdims=True)
+        if local:
+            z -= z[..., :40].mean(-1, keepdims=True)
+        else:
+            z -= prestim_rate(f.parents[1] / "prestim" / f.name)[:, None, None]
         order = [np.array_split(rng.permutation(len(z)), 2) for _ in range(SPLITS)]
         halves.append(np.array([[z[h].mean(0) for h in o] for o in order], np.float32))
         whole.append(z.mean(0))
@@ -182,9 +194,9 @@ def analyze(events, whole, halves, weights, draws, rng):
 
 
 def mouse_job(args):
-    mouse, files, min_slots = args
+    mouse, files, min_slots, local = args
     rng = np.random.default_rng(int(mouse[3:]))
-    data = load(files, rng, min_slots)
+    data = load(files, rng, min_slots, local)
     flash = data[0][:, 4] == 1
     counts = [np.histogram(data[0][k, 6], STEPS)[0] for k in (flash, ~flash)]
     return mouse, analyze(*data, DRAWS, rng), counts
@@ -363,12 +375,14 @@ def run(root):
     with Pool(4) as pool:
         demo(pool)
         jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        done = pool.map(mouse_job, [(*j, MIN_SLOTS) for j in jobs])
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False) for j in jobs])
         df = report(done)
         df.to_csv(root / "approach.csv", index=False)
         plot(root, done, df)
         print("\ncheck: gaps >=120 ms (the earlier rule)")
-        report(pool.map(mouse_job, [(*j, 3) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, 3, False) for j in jobs]))
+        print("\ncheck: baseline = the 40 ms before each flash")
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True) for j in jobs]))
 
 
 if __name__ == "__main__":

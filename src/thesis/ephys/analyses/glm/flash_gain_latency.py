@@ -17,7 +17,14 @@ Sessions: the main session of each mouse (`trials.SESSIONS`), from the
 `sessions/*.npz` in the directory given as argument. Units, exclusions: as in
 `flash_exit_matched` (stable units of both signs, >=2 spikes/s, each divided by
 its mean rate; nonfirst flashes, gap >=120 ms). Alignment: the flash.
-Baseline: the 40 ms before the same flash.
+Baseline: the pre-stimulus rate of each unit (-40 to 0 ms before the first flash
+of the trial, `peaks.prestim_rate` from `prestim/<session>.npz`), the same for
+both contexts. A firing level before the flash that differs from it adds to the
+evoked sum: a higher level makes the time early, a lower level makes it late or
+NaN (`demo` gives the size). So two checks are printed next to the time: the 40
+ms before each flash as the baseline, and flash minus empty slot (the shared
+baseline cancels; the empty slots are balanced the same way and can be up to
+40 ms away from the flashes, which is not corrected).
 
 Measures, on the raw (never smoothed) mean 1-ms population trace of each
 mouse, context and gap:
@@ -83,14 +90,29 @@ def window_peak(binned):
     return (binned * near).sum(-1) / near.sum(-1)
 
 
-def mouse_events(files):
-    """Return the used flashes of one mouse with the merged gap and the next-flash time."""
+def mouse_events(files, local=False, flash=True):
+    """Return the used flashes (`flash=False`: empty slots) of one mouse.
+
+    Traces are minus the pre-stimulus rate; `local`: minus the 40 ms before each
+    event (as `load` gives them).
+    """
     e, z = load(files)
-    ev = np.concatenate([np.load(f)["events"] for f in files])
-    ev = ev[(ev[:, 5] >= STEPS[0]) & (ev[:, 5] < STEPS[-1])]  # the `load` keep rule
+    ev, pre, shared = [], [], []
+    for f in files:
+        d = np.load(f)
+        ev.append(d["events"])
+        units = np.tensordot(1000 / d["rate"], d["spikes"][..., :40], (0, 0))
+        pre.append(units.mean(-1) / len(d["rate"]))
+        rate = peaks.prestim_rate(f.parents[1] / "prestim" / f.name).mean()
+        shared.append(np.full(len(d["events"]), rate))
+    keep = np.concatenate(ev)[:, 5]
+    keep = (keep >= STEPS[0]) & (keep < STEPS[-1])  # the `load` keep rule
+    ev, pre, shared = (np.concatenate(x)[keep] for x in (ev, pre, shared))
     assert np.allclose(ev[:, 5], e.exit_ms)
+    if not local:
+        z = z + (pre - shared)[:, None]
     e["next_ms"] = ev[:, 4]
-    on = (e.used & e.flash).to_numpy()
+    on = (e.used & (e.flash == flash)).to_numpy()
     e, z = e[on].reset_index(drop=True), z[on]
     e["g3"] = MERGE[e.gap]
     return e, z
@@ -120,7 +142,8 @@ def means(e, z, w):
 def measures(traces, fraction=FRACTION, end_ms=END_MS):
     """Return amplitude and evoked time (..., context, gap) of raw mean traces."""
     binned = traces.reshape(*traces.shape[:-1], -1, 10).mean(-1)
-    return window_peak(binned), peaks.evoked_time(traces, fraction, end_ms)
+    # The traces are already minus their baseline.
+    return window_peak(binned), peaks.evoked_time(traces, fraction, end_ms, 0)
 
 
 def offset(amp, lat):
@@ -195,7 +218,7 @@ def plot(root, traces, amp, lat):
             ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
             ax.set(xlim=(-40, 110), xticks=[0, 50, 100], xlabel="time from flash (ms)")
             ax.set_title(CONTEXTS[p], color=colors[p], fontsize=14)
-        axes[0].set_ylabel("firing minus pre-flash\n(÷ mean rate)")
+        axes[0].set_ylabel("firing minus pre-stimulus\n(÷ mean rate)")
 
         ax = axes[2]
         for p in (0, 1):
@@ -264,6 +287,15 @@ def demo():
     dip = 0.5 * ((t > 45) & (t < 110))  # firing below baseline after the peak
     got = [peaks.evoked_time(1 + r, FRACTION) for r in (sharp, sharp - dip)]
     assert abs(got[1] - got[0]) < 0.5, got
+    # A pure level change before and after the flash: the pre-stimulus baseline
+    # counts it as evoked spikes, the 40 ms before the flash does not.
+    for level in (-0.2, -0.1, 0.1, 0.2):
+        shared = peaks.evoked_time(1 + level + sharp, FRACTION, baseline=1)
+        own = peaks.evoked_time(1 + level + sharp, FRACTION)
+        print(
+            f"level {level:+.1f}: shift {shared - got[0]:+.1f} ms (own {own - got[0]:+.1f})"
+        )
+        assert np.isclose(own, got[0]) and (shared - got[0]) * level < 0
     print("demo passed")
 
 
@@ -290,6 +322,30 @@ def main(root):
     plot(root, traces, amp, lat)
     print("\npost-exit minus in-port time (ms), mean of mice +- SEM")
     print(line("main: 25% of evoked spikes, 0-80 ms", mice, *results(amp, lat)))
+    print(f"    undefined times: {np.isnan(lat).sum()} of {lat.size}")
+    level = traces[..., :40].mean(-1)
+    print("    pre-flash level minus pre-stimulus (in-port, post-exit; mean of gaps):")
+    for m, mouse in enumerate(mice):
+        print(f"      {mouse} {np.round(np.nanmean(level[m], -1), 3).tolist()}")
+
+    print("\ncheck: baseline = the 40 ms before each flash")
+    local = [
+        mouse_events([f for f in files if f.stem.startswith(m)], True) for m in mice
+    ]
+    tr = np.array([means(e, z, weights(e))[0][0] for e, z in local])
+    a, t = measures(tr)
+    print(line("40 ms before each flash", mice, *results(a, t)))
+    print(f"    undefined times: {np.isnan(t).sum()} of {t.size}")
+
+    print("\ncheck: flash minus empty slot (no 40 ms offset correction)")
+    empty = [
+        mouse_events([f for f in files if f.stem.startswith(m)], flash=False)
+        for m in mice
+    ]
+    tr0 = np.array([means(e, z, weights(e))[0][0] for e, z in empty])
+    a, t = measures(traces - tr0)
+    print(line("flash minus empty slot", mice, *results(a, t)))
+    print(f"    undefined times: {np.isnan(t).sum()} of {t.size}")
 
     print("\ncheck: fraction x window")
     for fraction in (0.10, 0.25, 0.50):
@@ -324,7 +380,9 @@ def main(root):
                 draw[d, rng.choice(len(k), count[m, 1, g], replace=False)] = 1
             sub = draw * wi[0, k]
             tr = sub @ z[k] / sub.sum(1, keepdims=True)
-            bias.append(np.nanmean(peaks.evoked_time(tr, FRACTION)) - lat[m, 0, g])
+            bias.append(
+                np.nanmean(peaks.evoked_time(tr, FRACTION, 80, 0)) - lat[m, 0, g]
+            )
         print(f"    {mice[m]}: by gap {np.round(bias, 2).tolist()}")
 
     print("\ncheck: trial bootstrap, 95% interval per mouse (ms)")
