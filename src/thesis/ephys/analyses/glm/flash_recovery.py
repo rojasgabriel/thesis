@@ -15,9 +15,12 @@ center exit), so the task period does not change with the gap.
   flash of a trial (no flash before) is its own group, the recovered level.
 - Response: the trial mean in 10-ms bins, the window peak from 30 to 120 ms
   after the flash (`peaks.window_peak`, the mean over ±20 ms around the
-  largest bin; since 2026-11-15, the largest bin before) minus the mean from
-  -40 to 0 ms, divided by the mean observed rate
-  of the unit over all valid bins.
+  largest bin; since 2026-11-15, the largest bin before) minus the
+  pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
+  flash of the trial, the same for all groups; Gabriel, 2026-12-17), divided
+  by the mean observed rate of the unit over all valid bins. The JSON gives
+  the mean peak of each mouse with the check "40 ms before each flash" (the
+  mean from -40 to 0 ms of the same group, the measure until 2026-12-17).
 - Units: the flash-excited units of `flash_excited_units.json`
   (`peaks.excited_units`), every session of `flash_kernels.SESSIONS`. The
   units of all mice are pooled (Gabriel, 2026-11-27): the mean over units
@@ -26,7 +29,7 @@ center exit), so the task period does not change with the gap.
   units, weighted by the SEM over units, with c free (`C_MAX` only keeps the fit finite).
   With c > 1 the curve is 0 at the delay tau ln c and rises after it. The fit
   is without the 40-ms group (the response to the flash before falls into its
-  baseline and peak windows). The first flash of a trial enters with a gap of
+  peak window). The first flash of a trial enters with a gap of
   `FIRST_GAP_S` (fully recovered). The interval of tau is a hierarchical
   bootstrap (mice, then units); a resample with no fit is left out and
   counted. The report also has the fit of each mouse alone (its units, SEM
@@ -108,8 +111,9 @@ def flash_windows(prepared, trials, after_exit: bool = False) -> tuple[dict, dic
     return windows, gaps_of
 
 
-def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarray]:
-    """Return the median gap of each group (s) and the peak of each unit (unit, group)."""
+def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, ...]:
+    """Return the median gap of each group (s), the peak of each unit (unit, group)
+    and the peak with the check baseline "40 ms before each flash"."""
     root = OUT / session
     subject, stamp = session.split("_", 1)
     table = fetch_unit_table(subject, stamp, 1, 0, include_metrics=False).set_index(
@@ -120,19 +124,27 @@ def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, np.ndarra
     valid = dmat._valid_bin_mask(prepared)
     windows, gaps_of = flash_windows(prepared, trials)
     keys = sorted(k for k in windows if len(windows[k]) >= MIN_FLASHES)
-    peaks = []
+    peaks, checks = [], []
     for unit_id in units:
         counts = build_unit_counts(
             prepared["alignments"], table.loc[unit_id, "spike_times_s"]
         )
         scale = (counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)
-        row = []
-        for key in keys:
-            rate = counts[np.asarray(windows[key])] / dmat.BINWIDTH_S / scale
-            trace = rate.mean(0).reshape(-1, 10).mean(-1)
-            row.append(window_peak(trace, 1000 * CENTERS_S) - trace[BASELINE].mean())
-        peaks.append(row)
-    return np.asarray([np.median(gaps_of[k]) for k in keys]), np.asarray(peaks)
+        traces = np.array(
+            [
+                (counts[np.asarray(windows[k])] / dmat.BINWIDTH_S / scale)
+                .mean(0)
+                .reshape(-1, 10)
+                .mean(-1)
+                for k in keys
+            ]
+        )
+        peak = window_peak(traces, 1000 * CENTERS_S)
+        # the pre-stimulus level (first flash, -40 to 0 ms); the check: each group
+        peaks.append(peak - traces[keys.index(np.inf), BASELINE].mean())
+        checks.append(peak - traces[:, BASELINE].mean(-1))
+    gaps = np.asarray([np.median(gaps_of[k]) for k in keys])
+    return gaps, np.asarray(peaks), np.asarray(checks)
 
 
 def fit(gaps, peaks, use, tau=None) -> tuple[float, float, float]:
@@ -192,6 +204,8 @@ def tau_interval(gaps, groups, use) -> tuple[list[float], int]:
 def main() -> None:
     excited = load_excited_units()
     data = {s.split("_")[0]: session_peaks(s, sorted(excited[s])) for s in SESSIONS}
+    check = {m: c.mean(0).tolist() for m, (_, _, c) in data.items()}
+    data = {m: (g, p) for m, (g, p, _) in data.items()}
     groups = [p for _, p in data.values()]
     if len({len(g) for g, _ in data.values()}) != 1:
         raise ValueError("The mice do not have the same gap groups.")
@@ -211,7 +225,8 @@ def main() -> None:
             "mean_gap_s": gaps.tolist(),
             "mean_peak": units.mean(0).tolist(),
             "units": len(units),
-        }
+        },
+        "mean_peak, 40 ms before each flash": check,
     }
     for subject, (g, p) in data.items():
         report[subject] = dict(
@@ -271,12 +286,12 @@ def main() -> None:
             [40, 160, 280, 400, 520, 650],
             ["40", "160", "280", "400", "520", "first\nof trial"],
         )
-        axis.set_ylabel("flash peak (÷ mean)")
+        axis.set_ylabel("flash peak minus\npre-stimulus (÷ mean)")
         axis.set_ylim(bottom=min(0, (mean - half).min() * 1.1))
         print(save_figure(figure, OUT / "flash_recovery"))
     (OUT / "flash_recovery.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report["pooled"], indent=1))
-    print({s: r.get("own_tau_s") for s, r in report.items() if s != "pooled"})
+    print({s: r.get("own_tau_s") for s, r in report.items() if s in data})
 
 
 if __name__ == "__main__":

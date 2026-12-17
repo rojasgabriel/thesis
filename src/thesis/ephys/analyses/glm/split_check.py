@@ -66,8 +66,10 @@ sets stays visible):
   is 10% of the trials (13 to 30 trials), too few flashes per 40-ms IFI slot,
   so the IFIs are pooled; the per-slot flash counts of each fold are in the
   JSON. Response = `peaks.window_peak` (mean within +-20 ms of the largest
-  10-ms bin from 30 to 120 ms) minus the mean from -40 to 0 ms of the same
-  flashes of the same set; a set with fewer than `MIN_SET_FLASHES` (10)
+  10-ms bin from 30 to 120 ms) minus the pre-stimulus level of the same set
+  (the mean from -40 to 0 ms before the first flash of its trials; Gabriel,
+  2026-12-17; until then the mean from -40 to 0 ms of the same flashes);
+  a set with fewer than `MIN_SET_FLASHES` (10)
   flashes has no value (the IFI >= 200 ms groups have 2 to 13 flashes per
   test fold in GRB068, so most of their folds have no value);
 - Fano factor of the spike count in the fixed window -0.5 to +0.5 s around the
@@ -270,10 +272,15 @@ def unit_values(M, scale, pieces, shared) -> dict:
     """Each neural measure of one unit for the trial sets in rows of M (float)."""
     with np.errstate(invalid="ignore", divide="ignore"):
         out = {"mean firing rate": (M @ pieces["count"]) / (M @ shared["bins"]) / scale}
-        for key in FLASHES:
+        traces = {
+            key: (M @ pieces[key]) / (M @ shared["flashes"][key])[:, None] / scale
+            for key in FLASHES
+        }
+        # the pre-stimulus level of the same set: -40 to 0 ms before the first flash
+        prestim = traces["first flash"][:, BASELINE].mean(-1)
+        for key, trace in traces.items():
+            peak = window_peak(trace, CENTERS_MS) - prestim
             count = M @ shared["flashes"][key]
-            trace = (M @ pieces[key]) / count[:, None] / scale
-            peak = window_peak(trace, CENTERS_MS) - trace[:, BASELINE].mean(-1)
             out[key] = np.where(count >= MIN_SET_FLASHES, peak, np.nan)
         ok = M @ shared["fano_ok"]
         m1 = (M @ pieces["fano"]) / ok

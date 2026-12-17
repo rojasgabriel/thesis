@@ -41,7 +41,11 @@ then units).
 - Response (as `flash_recovery.py`): the trial-mean rate in 10-ms bins,
   divided by the mean rate of the unit over all valid bins; the window peak
   (`peaks.window_peak`: the mean within 20 ms of the largest bin from 30 to
-  120 ms) minus the mean of the same group from -40 to 0 ms.
+  120 ms) minus the pre-stimulus level of the unit (the mean from -40 to 0 ms
+  before the first flash of the trial; Gabriel, 2026-12-17), the same for all
+  groups. The JSON also gives the check "40 ms before each flash": the peak
+  minus the mean of the same group from -40 to 0 ms (the measure until
+  2026-12-17).
 - Units: all fitted units of each session (`all_fit_me` checkpoints) with a
   mean firing rate of `in_port_vs_exit.MIN_RATE_HZ` or more. No split by
   response class (Anne, 2026-12-10).
@@ -120,6 +124,7 @@ TRACE_GAPS = {
 }
 NAMES = {"in port": "in-port", "after exit": "post-exit"}  # shown names
 FIRST = "first"
+CHECK = "40 ms before each flash"  # the old baseline, a named check
 CENTERS_MS = 1000 * CENTERS_S
 # Gap labels of panels d and e (flash peak units, ÷ mean): the smallest distance
 # between two labels, and between a label and the dashed line at 0.
@@ -191,10 +196,14 @@ def session_groups(session: str, bin_ms: int) -> dict:
             continue
         windows = unit_counts[flat] / dmat.BINWIDTH_S / scale
         row, trace_row = {}, {}
+        # the pre-stimulus level: -40 to 0 ms before the first flash
+        prestim = windows[used[FIRST]].mean(0).reshape(-1, 10).mean(-1)[BASELINE].mean()
         for k, mask in used.items():
             trace = windows[mask].mean(0)
             binned = trace.reshape(-1, 10).mean(-1)
-            row[k] = float(window_peak(binned, CENTERS_MS) - binned[BASELINE].mean())
+            peak = window_peak(binned, CENTERS_MS)
+            row[k] = float(peak - prestim)
+            row[k, CHECK] = float(peak - binned[BASELINE].mean())
             trace_row[k] = trace
         values.append(row)
         traces.append(trace_row)
@@ -246,6 +255,7 @@ def statistics(sessions: list[dict], kind: str, n_bins: int) -> dict:
                 k = key(name, b, gap)
                 series[str(b)] = {
                     "peak": summary(*pooled(sessions, kind, get(k))),
+                    f"peak, {CHECK}": summary(*pooled(sessions, kind, get((k, CHECK)))),
                     "minus first flash": summary(
                         *pooled(
                             sessions, kind, lambda r, k=k: get(k)(r) - get(FIRST)(r)
@@ -433,7 +443,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
             va="bottom",
             fontsize=6.5,
         )
-        strip.set_ylabel("flash peak (÷ mean)")
+        strip.set_ylabel("flash peak minus\npre-stimulus (÷ mean)")
 
         # d, e: the pooled median at each gap.
         styles = {"40": ("-", "full"), "80": ("--", "none"), "80+": (":", "full")}
@@ -488,7 +498,7 @@ def draw(sessions: list[dict], stats: dict, bin_ms: int, n_bins: int, output: Pa
                     fontsize=6,
                 )
             axis.set_title(f"{NAMES[name]}, by gap", fontsize=8, color=color)
-            axis.set_ylabel("flash peak (÷ mean)")
+            axis.set_ylabel("flash peak minus\npre-stimulus (÷ mean)")
         for axis in [strip, *gap_axes]:
             axis.set_xlim(-0.5 * bin_ms, (n_bins + 0.4) * bin_ms)
             ticks = np.arange(0, n_bins * bin_ms + 1, 200)

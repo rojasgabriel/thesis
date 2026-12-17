@@ -14,8 +14,11 @@ flashes 40 ms apart, with overlapping windows and often equal peaks.) The gap
 is to the immediately preceding measured pulse of any width; the first pulse
 of a trial has none and is not used. A trial can give a pair to each class.
 Report all exclusion counts and selected trial IDs. Align to measured flash onset, use
-10-ms bins, and subtract the stationary -40..0-ms baseline within each gap
-class from both peaks. The peak is the mean over ±20 ms around the largest
+10-ms bins, and subtract the pre-stimulus level of the unit from both peaks:
+the -40..0-ms mean before the first flash of all selected trials with a valid
+window, for each source its own (Gabriel, 2026-12-17). The check "40 ms before
+the in-port flash" (the stationary -40..0-ms baseline within each gap class,
+the measure until 2026-12-17) is in the JSON. The peak is the mean over ±20 ms around the largest
 bin from 30 to 120 ms (`peaks.window_peak`, since 2026-11-13; before, the
 largest bin). The in-port window ends at 90 ms (`IN_PORT_END_MS`, the pair
 separation; since 2026-11-14): later, the after-exit flash can be in it, and
@@ -32,7 +35,7 @@ Primary model comparison: observed counts, saved whole-trial held-out rate
 predictions, and those same predictions with only the raw flash-by-exit
 contribution removed. Reconstruct each fold with history scaled on its own
 fitting rows; keep observed history and all other contributions fixed. Apply
-the identical stationary-baseline peak calculation in spikes/s to all three
+the identical pre-stimulus-baseline peak calculation in spikes/s to all three
 sources. The same paired trial draws give saved SD on both axes for every source.
 This removes a fitted contribution without refitting or simulating history;
 it is not a test of unique necessity, a causal effect, or locomotion independence.
@@ -178,8 +181,11 @@ def paired_flashes_by_gap(trials):
     return groups, counts
 
 
-def observed_peaks(rate, centers, latency=None):
-    """Peak of (..., condition, time), using one stationary baseline.
+def observed_peaks(rate, centers, latency=None, baseline=None):
+    """Peak of (..., condition, time) minus one baseline for all conditions.
+
+    `baseline` (broadcasts against `rate[..., 0, 0]`) is the pre-stimulus
+    level; without it, the check: the -40..0-ms mean of condition 0 (in port).
 
     The peak is `peaks.window_peak`: the mean over ±20 ms around the largest
     bin from 30 to 120 ms (since 2026-11-13; before, the largest bin). The
@@ -188,7 +194,8 @@ def observed_peaks(rate, centers, latency=None):
     """
     rate = np.asarray(rate)
     centers_ms = 1000 * np.asarray(centers)
-    baseline = rate[..., 0, (centers >= -0.04) & (centers < 0)].mean(-1)
+    if baseline is None:
+        baseline = rate[..., 0, (centers >= -0.04) & (centers < 0)].mean(-1)
     latency = rate if latency is None else np.broadcast_to(latency, rate.shape)
     # Condition 0 is in port: its window ends at the pair separation, where
     # the after-exit flash (and its flash × after exit term) can start.
@@ -318,7 +325,7 @@ def held_out_rates(
     return predicted
 
 
-def matched_rate_peaks(rates, latency=None):
+def matched_rate_peaks(rates, latency=None, baseline=None):
     """Apply the same 10-ms-bin peak measure to every source and bootstrap.
 
     `latency` (1-ms bins, broadcast against `rates`) gives the peak window.
@@ -329,7 +336,7 @@ def matched_rate_peaks(rates, latency=None):
         latency = np.asarray(latency)
         latency = latency.reshape(*latency.shape[:-1], -1, 10).mean(-1)
     centers = (LAGS_MS.reshape(-1, 10).mean(-1) + 0.5) / 1000
-    return observed_peaks(binned, centers, latency)
+    return observed_peaks(binned, centers, latency, baseline)
 
 
 def normalize_peaks(peaks, peak_draws, scale, scale_draws):
@@ -405,8 +412,15 @@ def session_data(session, excited):
     partitions = cross_validation_partitions(
         len(trials), len(prepared["relative_centers"]), valid
     )
+    # The pre-stimulus window: -40..0 ms before the first flash (the alignment)
+    # of every selected trial whose window is valid.
+    n_bins = len(prepared["relative_centers"])
+    zero = int(np.rint(-prepared["relative_centers"][0] / dmat.BINWIDTH_S))
+    prestim = np.arange(len(trials))[:, None] * n_bins + zero + np.arange(-40, 0)
+    prestim = prestim[valid[prestim].all(1)]
     requested = np.zeros(len(valid), dtype=bool)
     requested[np.concatenate([window.ravel() for window in windows])] = True
+    requested[prestim.ravel()] = True
     # Reuse the same paired trial draws across units, periods and rate sources.
     rng = np.random.default_rng(20261020)
     draws = [
@@ -427,7 +441,7 @@ def session_data(session, excited):
         for group in groups
     ]
     exposure = valid.reshape(len(trials), -1).sum(1) * dmat.BINWIDTH_S
-    rate_values, rate_spread, traces = [], [], []
+    rate_values, rate_spread, traces, check_values = [], [], [], []
     normalized_values, normalized_spread, normalization_rates = [], [], []
     contribution_draw_sd = []
     for position, unit_id in enumerate(ids):
@@ -438,18 +452,21 @@ def session_data(session, excited):
             counts, history, common, metadata, records[unit_id], partitions, requested
         )
         sources = np.vstack([counts, predicted]) / dmat.BINWIDTH_S
+        level = sources[:, prestim].mean((1, 2))  # pre-stimulus, each source
         peaks, spreads, unit_traces, contribution_sd = [], [], [], []
+        checks = []
         peak_draws = []
         for window, weights in zip(windows, draws, strict=True):
             # (source, period, trial, native 1-ms bin), identical across sources.
             rates = sources[:, window]
             # Every source in the window of the observed peak (source 0).
-            peaks.append(matched_rate_peaks(rates.mean(2), rates[:1].mean(2)))
+            peaks.append(matched_rate_peaks(rates.mean(2), rates[:1].mean(2), level))
+            checks.append(matched_rate_peaks(rates.mean(2), rates[:1].mean(2)))
             # Average 1-ms bins before bootstrapping to keep the calculation small.
             binned = rates.reshape(*rates.shape[:-1], -1, 10).mean(-1)
             repeated = np.einsum("bt,sptj->bspj", weights, binned)
             centers = (LAGS_MS.reshape(-1, 10).mean(-1) + 0.5) / 1000
-            boot_peaks = observed_peaks(repeated, centers, repeated[:, :1])
+            boot_peaks = observed_peaks(repeated, centers, repeated[:, :1], level)
             spreads.append(boot_peaks.std(axis=0, ddof=1))
             peak_draws.append(boot_peaks)
             enhancement = boot_peaks[..., 1] - boot_peaks[..., 0]
@@ -468,6 +485,7 @@ def session_data(session, excited):
         normalized_spread.append(normalized_sd)
         normalization_rates.append(scale)
         rate_values.append(peaks)
+        check_values.append(np.asarray(checks) / scale)
         rate_spread.append(spreads)
         contribution_draw_sd.append(contribution_sd)
         traces.append(np.stack([trace.mean(1) for trace in unit_traces]))
@@ -513,6 +531,7 @@ def session_data(session, excited):
         "normalized_rate_bootstrap_sd": normalized_spread,
         "normalization_rate": np.asarray(normalization_rates),
         "rate_peaks": rate_values,
+        "check_peaks": np.asarray(check_values),
         "rate_bootstrap_sd": rate_spread,
         "contribution_bootstrap_sd": np.asarray(contribution_draw_sd),
         "model": np.asarray(model),
@@ -743,7 +762,7 @@ def main():
         "gap_rule": "both flashes in the trial pair must have the same preceding-gap class",
         "model_error_bars": "SD over saved trial folds",
         "rate_sources": RATE_SOURCES,
-        "rate_peak_scale": "spikes/s; identical 10-ms bins, stationary baseline, ±20-ms window around the observed 30..120-ms peak bin",
+        "rate_peak_scale": "spikes/s; identical 10-ms bins, pre-stimulus baseline of each source (-40..0 ms before the first flash, all selected trials), ±20-ms window around the observed 30..120-ms peak bin",
         "rate_prediction": "saved whole-trial held-out folds; observed history; raw flash-by-exit removal; no refit",
         "rate_error_bars": "paired-trial bootstrap SD (500 shared draws); fixed fitted models",
         "rate_scatter_axes": "linear; population and flash-excited means with complete SEM bars; no individual units",
@@ -760,6 +779,9 @@ def main():
                 "trial_selection": data["selection"],
                 "trial_groups": data["trial_groups"],
                 "observed_peaks": data["rate_peaks"][:, :, 0].tolist(),
+                "normalized_peaks, 40 ms before the in-port flash": data[
+                    "check_peaks"
+                ].tolist(),
                 "observed_bootstrap_sd": data["rate_bootstrap_sd"][:, :, 0].tolist(),
                 "rate_peaks": data["rate_peaks"].tolist(),
                 "rate_bootstrap_sd": data["rate_bootstrap_sd"].tolist(),
