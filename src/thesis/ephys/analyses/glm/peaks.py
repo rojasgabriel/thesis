@@ -140,6 +140,33 @@ def window_peaks(trace: np.ndarray, latency: np.ndarray | None = None) -> np.nda
     return window_peak(binned, centers, source) - baseline
 
 
+def evoked_time(trace: np.ndarray, fraction: float, end_ms: int = 80) -> np.ndarray:
+    """Return the time (ms) when `fraction` of the evoked spikes have arrived.
+
+    `trace` (..., ms) is raw firing in 1-ms bins from `BASELINE_MS[0]`, never
+    smoothed. Its mean before the flash is subtracted and the rest is summed from
+    the flash to `end_ms`. The time is the first crossing of `fraction` of that
+    sum, linear inside the bin; NaN without a positive sum. The size of the
+    response cancels, so a pure gain change gives the same time. The time between
+    two fractions (0.25 and 0.75) is the duration of the response.
+
+    This replaces peak and half-rise times: with few flashes or a weak response,
+    noise makes those late by up to 17 ms at equal timing (checked in
+    `flash_gain_latency.demo`).
+    """
+    zero = -BASELINE_MS[0]
+    trace = np.asarray(trace, dtype=float)
+    evoked = trace - trace[..., :zero].mean(-1, keepdims=True)
+    total = np.cumsum(evoked[..., zero : zero + end_ms], axis=-1)
+    total = np.concatenate([np.zeros((*total.shape[:-1], 1)), total], axis=-1)
+    goal = fraction * total[..., -1:]
+    k = np.maximum((total >= goal).argmax(-1), 1)[..., None]
+    low, high = (np.take_along_axis(total, i, -1) for i in (k - 1, k))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        time = k - 1 + (goal - low) / (high - low)
+    return np.where(total[..., -1:] > 0, time, np.nan)[..., 0]
+
+
 def paired_flashes(trials) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return the trial row and the times of the still and the move flash.
 
