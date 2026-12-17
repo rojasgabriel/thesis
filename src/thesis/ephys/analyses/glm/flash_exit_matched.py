@@ -1,10 +1,15 @@
-"""Is the flash response larger after the center exit, compared with matched flashes?
+"""How does the flash response change after the center exit, with matched flashes?
 
 Averages only: no regression and no model.
 
-Response: population firing 20-40 ms after a flash minus the 40 ms before the
-same flash. The pre-flash baseline itself is higher after the exit than before
-the first flash; this analysis does not ask why.
+Response: the usual flash peak (`peaks.window_peak`): the mean population firing
+within 20 ms of the largest 10 ms bin, found in each group of flashes apart,
+minus the 40 ms before the same flashes. The search starts at 20 ms and not at
+30 ms, because the post-exit peak is at about 25-35 ms; the result with the
+usual 30 ms is printed too. The peak time is printed next to it: a sharp peak can
+be much taller and still have a similar mean over the window. The pre-flash
+baseline itself is higher after the exit than before the first flash; this
+analysis does not ask why.
 
 Comparisons:
 - exit: post-exit (0 to 160 ms from the exit) against in-port flashes (-480 to
@@ -26,7 +31,8 @@ by its mean rate; nonfirst flashes with a gap of >=120 ms and a complete -40 to
 one mouse resample the trials of each session (`DRAWS`) and match again.
 
 The same measure at empty flash slots is printed as a check: it shows how much
-of the result firing around the exit can produce without a flash.
+of the result can come without a flash, from firing around the exit and from the
+choice of the largest bin in noise.
 """
 
 import sys
@@ -40,6 +46,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.stats import t
 
 from thesis.ephys.analyses.glm.flash_body_speed import BIN, SHOWN, read_speed
+from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.plotting import (
     OBSERVED_COLOR,
     PERIOD_COLORS,
@@ -50,7 +57,8 @@ from thesis.plotting import (
 
 STEPS = np.arange(-480, 361, 40)
 CENTERS = STEPS[:-1] + 20
-WINDOW = slice(60, 80)  # 20-40 ms; the flash is at sample 40
+BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
+STARTS = {"": 20, ", search from 30 ms": 30}  # start of the peak search
 DRAWS = 1000
 EXIT = ["all flashes", "same time in trial", "same body speed"]
 SIDE = ["same time from exit", "and same flash rate"]
@@ -122,7 +130,7 @@ def comparisons(e):
 
 def analyze(e, z, draws, rng):
     """Return the group means for each comparison (draw x group), traces and curves."""
-    response = z[:, WINDOW].mean(1)
+    binned = z.reshape(len(z), -1, 10).mean(-1)
     ids = np.unique(e.session * 1e5 + e.trial, return_inverse=True)[1]
     by_session = [np.unique(ids[e.session == s]) for s in e.session.unique()]
     copies = np.ones((draws + 1, ids.max() + 1))
@@ -151,16 +159,21 @@ def analyze(e, z, draws, rng):
             cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
             group = e.loc[rows, by].to_numpy()
             base = e.weight.to_numpy()[rows]
-            values, shapes = [], []
+            values, shapes = {k: [] for k in STARTS}, []
             for c in copies:
                 w = balance(cell, group, base * c[ids[rows]])
-                values.append(average(rows, group, 2, w, response))
+                trace = average(rows, group, 2, w, binned)
+                for k, start in STARTS.items():
+                    values[k].append(window_peak(trace, BIN_MS, start_ms=start))
                 if source == "flash" and len(shapes) <= 300:
                     shapes.append(average(rows, group, 2, w, z))
-            means[source, name] = np.array(values)
+            for k, v in values.items():
+                means[source, name + k] = np.array(v)
             if source == "flash":
                 traces[name] = np.array(shapes)
                 w = balance(cell, group, base)
+                fine = gaussian_filter1d(shapes[0], 2, axis=-1)[:, 60:]
+                info[f"{name}: peak, ms"] = (fine.argmax(1) + 20).tolist()
                 info[name] = [
                     f"{(w[group == g] > 0).sum()} of {(group == g).sum()}"
                     for g in (0, 1)
@@ -189,7 +202,12 @@ def analyze(e, z, draws, rng):
         group = np.asarray(group)[rows]
         base = e.weight.to_numpy()[rows]
         values = [
-            average(rows, group, size, base * c[ids[rows]], response) for c in copies
+            window_peak(
+                average(rows, group, size, base * c[ids[rows]], binned),
+                BIN_MS,
+                start_ms=20,
+            )
+            for c in copies
         ]
         curves[name] = np.array(values), np.bincount(group, minlength=size)
     return means, traces, curves, info
@@ -313,7 +331,7 @@ def differences(ax, df, names, ticks, color):
 
 def plot(root, done, df):
     orange, green = PERIOD_COLORS.values()
-    early = "response 20-40 ms\nafter flash (÷ mean rate)"
+    early = "flash response, ±20 ms\naround peak (÷ mean rate)"
     change = "firing minus pre-flash\n(÷ mean rate)"
     grid = dict(left=0.085, right=0.987, bottom=0.1, top=0.93, hspace=0.45, wspace=0.22)
     with plt.rc_context(SLIDE_STYLE):
@@ -362,6 +380,7 @@ def plot(root, done, df):
             0.98,
             "right",
         )
+        axes[1, 0].set_ylim(top=1.65)
         label(axes[1, 0], "left turn: filled\nright turn: open", 0.98)
         save(fig, root, "matched_side")
 
