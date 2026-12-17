@@ -103,7 +103,7 @@ def unit_predictions(data_root, name, path=None):
     bins = len(valid) // n_trials
     parts = fit.cross_validation_partitions(n_trials, bins, valid)
     records = fit.load_unit_records(
-        path / "all_fit_me/checkpoints", "unit_*_folds.json"
+        path / f"all_fit_me{fit.LINK_SUFFIX}/checkpoints", "unit_*_folds.json"
     )
     if not records:
         raise ValueError(f"{name}: no fold fits")
@@ -119,7 +119,9 @@ def unit_predictions(data_root, name, path=None):
         for part, fold in zip(eligible, record["folds"], strict=True):
             scaled, _, _ = dmat.training_zscore(history, part["fit"])
             design = dmat._design_with_history(common, scaled, columns, part["test"])
-            pred = np.exp(fold["intercept"] + design @ np.asarray(fold["coefficients"]))
+            pred = fit.inverse_link(
+                fold["intercept"] + design @ np.asarray(fold["coefficients"])
+            )
             if not np.isfinite(pred).all() or (pred <= 0).any():
                 raise ValueError(f"{name}/{unit_id}: invalid expected counts")
             # Saved held-out likelihood is an independent prediction reconstruction check.

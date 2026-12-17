@@ -46,6 +46,11 @@ to `<fit dir>/block_folds/`, and the model selection of the random-fold fit
 a unit is skipped. A unit with fewer than two scored folds stops the run. The
 sampling unit is the unit. Population results are the median and IQR over units
 of each unit's fold mean.
+
+Link: the firing rate is exp(linear predictor), the canonical Poisson link.
+With THESIS_GLM_LINK=softplus it is log(1 + exp(linear predictor)), with the
+same design, penalty grid, splits and folds; the fits then go to
+`<units>_fit_me_softplus/` (`link_compare.py` compares the two).
 """
 
 from __future__ import annotations
@@ -59,7 +64,8 @@ from pathlib import Path
 
 import numpy as np
 from damn.alignment import compute_spike_count
-from scipy.special import xlogy
+from scipy.optimize import minimize
+from scipy.special import expit, xlogy
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import PoissonRegressor
 
@@ -138,6 +144,76 @@ CV_INNER_FRACTION = 0.25
 # "block": contiguous folds of adjacent trials instead of random ones (module doc).
 BLOCK_FOLDS = os.environ.get("THESIS_GLM_FOLDS", "random") == "block"
 MAX_ITER = 500
+# "exp" (canonical) or "softplus" (module doc).
+LINK = os.environ.get("THESIS_GLM_LINK", "exp")
+if LINK not in ("exp", "softplus"):
+    raise ValueError(f"THESIS_GLM_LINK must be exp or softplus, not {LINK!r}.")
+LINK_SUFFIX = "" if LINK == "exp" else f"_{LINK}"
+
+
+def inverse_link(eta: np.ndarray) -> np.ndarray:
+    """Return the expected count of a linear predictor under `LINK`."""
+    return np.exp(eta) if LINK == "exp" else np.logaddexp(0.0, eta)
+
+
+def link(mu: np.ndarray) -> np.ndarray:
+    """Return the linear predictor of an expected count under `LINK`."""
+    return np.log(mu) if LINK == "exp" else np.log(np.expm1(mu))
+
+
+class SoftplusPoissonRegressor:
+    """Poisson GLM with a softplus link and the objective of PoissonRegressor.
+
+    Minimizes mean(mu - y log mu) + alpha / 2 * |coef|^2 (unpenalized
+    intercept), the objective of `PoissonRegressor`, with the same L-BFGS
+    tolerances, so the penalty grid means the same thing for both links.
+    """
+
+    def __init__(self, alpha: float, max_iter: int = MAX_ITER, tol: float = 1e-4):
+        self.alpha, self.max_iter, self.tol = alpha, max_iter, tol
+        self.coef_ = None
+        self.intercept_ = None
+
+    def set_params(self, alpha: float) -> SoftplusPoissonRegressor:
+        self.alpha = alpha
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return np.logaddexp(0.0, X @ self.coef_ + self.intercept_)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> SoftplusPoissonRegressor:
+        y = np.asarray(y, dtype=float)
+        n = len(y)
+
+        def objective(w):
+            eta = X @ w[1:] + w[0]
+            mu = np.logaddexp(0.0, eta)
+            loss = np.mean(mu - xlogy(y, mu)) + 0.5 * self.alpha * w[1:] @ w[1:]
+            g = (1.0 - y / mu) * expit(eta) / n
+            grad = np.concatenate(([g.sum()], X.T @ g + self.alpha * w[1:]))
+            return loss, grad
+
+        if self.coef_ is None:  # start from the constant rate
+            start = np.zeros(X.shape[1] + 1)
+            start[0] = np.log(np.expm1(max(y.mean(), 1e-12)))
+        else:  # warm start
+            start = np.concatenate(([self.intercept_], self.coef_))
+        result = minimize(
+            objective,
+            start,
+            jac=True,
+            method="L-BFGS-B",
+            options={
+                "maxiter": self.max_iter,
+                "maxls": 50,
+                "gtol": self.tol,
+                "ftol": 64 * np.finfo(float).eps,
+            },
+        )
+        if result.status != 0:
+            raise RuntimeError(f"softplus fit did not converge: {result.message}")
+        self.intercept_, self.coef_ = float(result.x[0]), result.x[1:]
+        return self
 
 
 def build_unit_counts(alignments: np.ndarray, spike_times: np.ndarray) -> np.ndarray:
@@ -238,7 +314,16 @@ def fit_poisson_at_alpha(
     alpha: float,
     warm_model: PoissonRegressor | None = None,
 ) -> PoissonRegressor:
-    """Fit one unclipped canonical Poisson GLM and require LBFGS convergence."""
+    """Fit one unclipped Poisson GLM (link `LINK`) and require LBFGS convergence."""
+    if LINK == "softplus":
+        model = warm_model.set_params(alpha) if warm_model else None
+        try:
+            model = (model or SoftplusPoissonRegressor(alpha)).fit(X, y)
+        except RuntimeError as error:
+            raise RuntimeError(f"alpha={alpha:g}: {error}") from None
+        if not np.isfinite(model.coef_).all() or not np.isfinite(model.intercept_):
+            raise RuntimeError("Poisson fit returned non-finite coefficients.")
+        return model
     if warm_model is None:
         model = PoissonRegressor(
             alpha=alpha,
@@ -390,6 +475,7 @@ def _final_task(job: dict) -> dict:
         "cross_validated_deviance_explained_sem": folds["deviance_explained_sem"],
         "cross_validated_bits_per_spike": folds["bits_per_spike_mean"],
         "folds_scored": folds["folds_scored"],
+        "link": LINK,
     }
     return record
 
@@ -680,6 +766,7 @@ def _fold_task(job: dict) -> dict:
         "deviance_explained_sem": float(deviance.std(ddof=1) / np.sqrt(len(deviance))),
         "bits_per_spike_mean": float(bits.mean()),
         "bits_per_spike_sem": float(bits.std(ddof=1) / np.sqrt(len(bits))),
+        "link": LINK,
     }
     return record
 

@@ -63,7 +63,8 @@ figures/glm/models/M5/exit_flash_gain.svg (also _all.svg and _suppressed.svg):
 
 `--sessions <one> --part <file>` saves the unit values of one session and
 `--merge <files>` joins them (one process for each session); `--replot` draws
-from the saved unit values.
+from the saved unit values. With THESIS_GLM_LINK=softplus it reads the softplus
+fits and adds `_softplus` to every output name.
 """
 
 from __future__ import annotations
@@ -173,7 +174,7 @@ def session(model: str, name: str) -> dict:
 
     valid = dmat._valid_bin_mask(prepared)
     parts = fit.cross_validation_partitions(len(alignments), n_bins, valid)
-    checkpoints = root / "all_fit_me/checkpoints"
+    checkpoints = root / f"all_fit_me{fit.LINK_SUFFIX}/checkpoints"
     folds = {
         int(r["unit_id"]): r["folds"]
         for r in fit.load_unit_records(checkpoints, "unit_*_folds.json")
@@ -203,7 +204,8 @@ def session(model: str, name: str) -> dict:
             test, coef = part["test"], np.asarray(fold["coefficients"])
             swap[test] = raw_post[test] @ (coef[in_port] * rescale - coef[post])
         scale_y = y[scored].mean()
-        rates = (y, mu, mu * np.exp(swap))
+        # exp link: mu * exp(swap); the same on the scale of any link.
+        rates = (y, mu, fit.inverse_link(fit.link(mu) + swap))
         sources = [v / scale_y for v in rates]
         kernels = fitted_kernels(final[uid], metadata, ones)
         values = {
@@ -536,7 +538,7 @@ def main() -> None:
     model = dmat.MODEL
     if model is None:
         raise SystemExit("Set THESIS_GLM_MODEL to a model of models.MODELS.")
-    cache = OUT / model / "exit_flash_gain_units.pkl"
+    cache = OUT / model / f"exit_flash_gain{fit.LINK_SUFFIX}_units.pkl"
     if args.replot:
         data = pickle.loads(cache.read_bytes())
     elif args.merge:
@@ -548,11 +550,13 @@ def main() -> None:
         return
     cache.write_bytes(pickle.dumps(data))
     stats = report(model, data)
-    output = OUT / model / "exit_flash_gain.json"
+    output = OUT / model / f"exit_flash_gain{fit.LINK_SUFFIX}.json"
     output.write_text(json.dumps(stats, indent=1, ensure_ascii=False))
     print(output)
     for group in GROUPS:
-        name = "exit_flash_gain" + ("" if group == "excited" else f"_{group}")
+        name = f"exit_flash_gain{fit.LINK_SUFFIX}" + (
+            "" if group == "excited" else f"_{group}"
+        )
         print(save_figure(plot(data, group), OUT / model / name))
 
 
