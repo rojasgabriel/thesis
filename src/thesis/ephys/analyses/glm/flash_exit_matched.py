@@ -2,21 +2,31 @@
 
 Averages only: no regression and no model.
 
+Baseline: the pre-stimulus rate of each unit (`peaks.prestim_rate`, -40 to 0 ms
+before the first flash of the trial, all trials), the same for in-port and
+post-exit flashes and for empty slots (Gabriel, 2026-12-17). The 40 ms before
+the same flashes is printed as the check "40 ms before each flash". Because the
+firing before a flash is higher post-exit, every size is also given for empty
+flash slots: if both rise alike, the firing level rises, not the response.
+
 Response: the usual flash peak (`peaks.window_peak`): the mean population firing
 within 20 ms of the largest 10 ms bin, found in each group of flashes apart,
-minus the 40 ms before the same flashes. The search starts at 20 ms and not at
+minus the baseline. The search starts at 20 ms and not at
 30 ms, because the post-exit peak is at about 25-35 ms; the result with the
 usual 30 ms is printed too. The
 timing is the time when 10, 25, 50 and 75% of the evoked spikes up to 80 ms have
-arrived (`peaks.evoked_time`, raw 1 ms bins). 25% is the main timing measure, and
-75 minus 25% is the duration. A response that only gets narrower also has an
+arrived (`peaks.evoked_time`, raw 1 ms bins), with three baselines side by side:
+"pre-stimulus" (a higher level before the flash makes it early; in-port firing
+stays below the pre-stimulus rate, so the in-port time is mostly NaN), "minus empty
+slot" (flash trace minus the empty-slot trace of the same groups and trial draw;
+the shared baseline cancels exactly; the figures show this one) and "40 ms
+before each flash". 75 minus 25% is the duration. A response that only gets narrower also has an
 earlier 25% time, but then its 10% time does not get earlier by as much. The 25%
 time with the sum up to 50, 70 and 100 ms is printed as a check: firing can fall
 below the baseline after the post-exit peak, which makes the sum smaller and the
 time early, and 50 ms leaves out most of that dip. No measure uses
-smoothed data; only the plotted traces are smoothed (sigma 2 ms). The pre-flash
-baseline itself is higher after the exit than before the first flash; this
-analysis does not ask why.
+smoothed data; only the plotted traces are smoothed (sigma 2 ms). Why the firing
+level is higher after the exit is not asked here.
 
 Comparisons:
 - exit: post-exit (0 to 160 ms from the exit) against in-port flashes (-480 to
@@ -63,7 +73,7 @@ from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm.flash_body_speed import BIN, read_speed
-from thesis.ephys.analyses.glm.peaks import evoked_time, window_peak
+from thesis.ephys.analyses.glm.peaks import evoked_time, prestim_rate, window_peak
 from thesis.plotting import (
     OBSERVED_COLOR,
     PERIOD_COLORS,
@@ -76,6 +86,8 @@ STEPS = np.arange(-480, 361, 40)
 CENTERS = STEPS[:-1] + 20
 BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
 STARTS = {"": 20, ", search from 30 ms": 30}  # start of the peak search
+CHECK = ", 40 ms before each flash"  # the old baseline, a named check
+TIMING = "minus empty slot"  # timing baseline drawn in the figures
 DRAWS = 1000
 FRACTIONS = [10, 25, 50, 75]  # % of the evoked spikes
 EXIT = ["all flashes", "same time in trial", "same body speed"]
@@ -93,7 +105,11 @@ def balance(cell, group, weight):
 
 
 def load(files):
-    """Return one row per event and its population trace minus the pre-flash firing."""
+    """Return one row per event and its population trace minus the pre-flash firing.
+
+    `pre` is that pre-flash firing (-40 to 0 ms of the event); `shared` puts the
+    pre-stimulus baseline in its place.
+    """
     rows, traces = [], []
     for i, f in enumerate(files):
         d = np.load(f)
@@ -117,6 +133,7 @@ def load(files):
                     rate=rate,
                     speed=read_speed(f),
                     weight=float(len(d["rate"])),
+                    pre=z[:, :40].mean(1),
                 )
             )
         )
@@ -179,7 +196,7 @@ def analyze(e, z, draws, rng):
                 ]
             )
 
-    means, traces, info = {}, {}, {}
+    means, traces, info, ones = {}, {}, {}, {}
     empty = e.assign(flash=~e.flash)
     for source, table in [("flash", e), ("empty", empty)]:
         for name, (mask, by, extra) in comparisons(table).items():
@@ -187,27 +204,23 @@ def analyze(e, z, draws, rng):
             cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
             group = e.loc[rows, by].to_numpy()
             base = e.weight.to_numpy()[rows]
-            values, shapes = {k: [] for k in STARTS}, []
+            values, shapes = {k: [] for k in [*STARTS, CHECK]}, []
             for c in copies:
                 w = balance(cell, group, base * c[ids[rows]])
                 trace = average(rows, group, 2, w, binned)
                 for k, start in STARTS.items():
                     values[k].append(window_peak(trace, BIN_MS, start_ms=start))
-                if source == "flash" and len(shapes) <= 300:
+                values[CHECK].append(
+                    window_peak(trace, BIN_MS, start_ms=20) - trace[:, :4].mean(-1)
+                )
+                if len(shapes) <= 300:
                     shapes.append(average(rows, group, 2, w, z))
             for k, v in values.items():
                 means[source, name + k] = np.array(v)
+            ones[source, name] = np.array(shapes)
             if source == "flash":
-                traces[name] = np.array(shapes)
+                traces[name] = ones[source, name]
                 w = balance(cell, group, base)
-                y = traces[name]
-                times = {f: evoked_time(y, f / 100) for f in FRACTIONS}
-                for f, v in times.items():
-                    means["timing", f"{name}, {f}%"] = v
-                means["timing", f"{name}, duration"] = times[75] - times[25]
-                for end in (50, 70, 100):
-                    v = evoked_time(y, 0.25, end)
-                    means["timing", f"{name}, 25% up to {end} ms"] = v
                 info[name] = [
                     f"{(w[group == g] > 0).sum()} of {(group == g).sum()}"
                     for g in (0, 1)
@@ -220,6 +233,19 @@ def analyze(e, z, draws, rng):
                     info["log2 speed, all"] = [
                         round(s[group == g].mean(), 2) for g in (0, 1)
                     ]
+    for name, y in traces.items():
+        for base, x, b in [
+            ("pre-stimulus", y, 0),
+            ("minus empty slot", y - ones["empty", name], 0),
+            (CHECK[2:], y, None),
+        ]:
+            times = {f: evoked_time(x, f / 100, baseline=b) for f in FRACTIONS}
+            for f, v in times.items():
+                means["timing", f"{name}, {f}%, {base}"] = v
+            means["timing", f"{name}, duration, {base}"] = times[75] - times[25]
+            for end in (50, 70, 100):
+                v = evoked_time(x, 0.25, end, baseline=b)
+                means["timing", f"{name}, 25% up to {end} ms, {base}"] = v
     curves = {}
     n = len(CENTERS)
     on = e.flash & (e.gap > 0)
@@ -242,9 +268,16 @@ def analyze(e, z, draws, rng):
     return means, traces, curves, info
 
 
+def shared(e, z, files):
+    """Return the traces of `load` minus the pre-stimulus rate instead of `pre`."""
+    level = [prestim_rate(f.parents[1] / "prestim" / f.name).mean() for f in files]
+    return z + (e.pre - np.take(level, e.session)).to_numpy()[:, None]
+
+
 def mouse_job(args):
     mouse, files = args
     e, z = load(files)
+    z = shared(e, z, files)
     result = analyze(e, z, DRAWS, np.random.default_rng(int(mouse[3:])))
     seen = e[e.speed.notna()]
     speed = (
@@ -328,13 +361,19 @@ def trace(ax, done, name, group, color, ls="-"):
 def timing(ax, done, name):
     """Plot when each fraction of the evoked spikes has arrived."""
     for g, color in enumerate(PERIOD_COLORS.values()):
-        y = [[r[1]["timing", f"{name}, {f}%"][0, g] for f in FRACTIONS] for r in done]
+        y = [
+            [r[1]["timing", f"{name}, {f}%, {TIMING}"][0, g] for f in FRACTIONS]
+            for r in done
+        ]
         across(ax, FRACTIONS, y, color)
         for r, v in zip(done, y):
             x = np.add(FRACTIONS, 3 * g - 1.5)
             ax.plot(x, v, mouse_marker(r[0]), color=color, alpha=0.4, ms=6, mew=0)
     ax.set(xlim=(4, 81), ylim=(0, None), xticks=FRACTIONS)
-    ax.set(xlabel="evoked spikes (%)", ylabel="time after flash (ms)")
+    ax.set(
+        xlabel="evoked spikes (%)",
+        ylabel="time after flash (ms),\nflash minus no flash",
+    )
 
 
 def over_time(ax, label="flash time from exit (ms)"):
@@ -360,14 +399,12 @@ def mouse_means(ax, x, mice, values, color):
     )
 
 
-def differences(ax, df, names, ticks, colors):
+def differences(ax, df, names, ticks, colors, source="flash", shift=0.0, step=1.0):
     for i, (name, color) in enumerate(zip(names, colors)):
-        g = df[
-            (df.source == "flash") & (df["name"] == name) & (df.what == "difference")
-        ]
-        mouse_means(ax, i, g.mouse, g.value, color)
-    ax.set_xlim(-0.5, len(names) - 0.5)
-    ax.set_xticks(range(len(names)), ticks)
+        g = df[(df.source == source) & (df["name"] == name) & (df.what == "difference")]
+        mouse_means(ax, i * step + shift, g.mouse, g.value, color)
+    ax.set_xlim(-0.5 * step, (len(names) - 0.5) * step)
+    ax.set_xticks(np.arange(len(names)) * step, ticks)
 
 
 def plot(root, done, df):
@@ -375,7 +412,7 @@ def plot(root, done, df):
     orange, green = PERIOD_COLORS.values()
     mice = [r[0] for r in done]
     size = "flash response, ±20 ms\naround peak (÷ mean rate)"
-    change = "firing minus pre-flash\n(÷ mean rate)"
+    change = "firing minus pre-stimulus\n(÷ mean rate)"
     with plt.rc_context(SLIDE_STYLE):
         fig, (a, b, c, d) = figure(4, (15.5, 4.3), left=0.06, wspace=0.42)
         for g, color in enumerate([orange, green]):
@@ -386,7 +423,7 @@ def plot(root, done, df):
         a.set_ylabel(change)
         b.set_ylabel(size)
         timing(c, done, EXIT[0])
-        d.set(xlim=(-0.5, 1.5), ylim=(0, None), ylabel=size)
+        d.set(xlim=(-0.5, 1.5), ylabel=size)
         d.set_xticks([0, 1], ["in-port", "post-exit"])
         label(a, "in-port", 0.98, orange, 0.98, "right")
         label(a, "post-exit", 0.89, green, 0.98, "right")
@@ -400,7 +437,7 @@ def plot(root, done, df):
             )
         a.set_ylabel(change)
         timing(b, done, ISOLATED)
-        c.set(xlim=(-0.5, 1.5), ylim=(0, None), ylabel=size)
+        c.set(xlim=(-0.5, 1.5), ylabel=size)
         c.set_xticks([0, 1], ["in-port", "post-exit"])
         label(a, "in-port", 0.98, orange, 0.98, "right")
         label(a, "post-exit", 0.89, green, 0.98, "right")
@@ -439,8 +476,11 @@ def plot(root, done, df):
 
         fig, (a, b) = figure(2, (11, 4.4), left=0.1, wspace=0.32)
         names = ["all\nflashes", "same time\nin trial", "same body\nspeed"]
-        differences(a, df, EXIT, names, ["black"] * 3)
-        a.set_ylabel("response, post-exit\nminus in-port (÷ mean rate)")
+        differences(a, df, EXIT, names, ["black"] * 3, shift=-0.4, step=1.6)
+        differences(a, df, EXIT, names, [REFERENCE_COLOR] * 3, "empty", 0.25, 1.6)
+        a.set_ylabel("±20 ms around peak, post-exit\nminus in-port (÷ mean rate)")
+        label(a, "flash", 0.98)
+        label(a, "no flash", 0.89, REFERENCE_COLOR)
         names = [f"{p}, {s}" for s in SIDE for p in ("in-port", "post-exit")]
         differences(b, df, names, [""] * 4, [orange, green] * 2)
         b.set_xticks([0.5, 2.5], ["same time\nfrom exit", "same time and\nflash rate"])

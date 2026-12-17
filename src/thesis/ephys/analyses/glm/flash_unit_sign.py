@@ -10,13 +10,16 @@ given as argument, only the analyzed session of each mouse (`SESSIONS`); units
 gap of >=160 ms (`MIN_SLOTS`); "all gaps" also keeps 120 ms gaps (a printed
 check). In-port flashes are weighted to the gap mix of the post-exit flashes.
 
-Baseline and control: every event minus its own pre-flash firing (-40 to 0 ms).
-Each flash gets the mean trace of all empty flash slots (no flash) of the same
+Baseline and control: every event minus the pre-stimulus rate of the unit
+(`peaks.prestim_rate`, -40 to 0 ms before the first flash of the trial, all
+trials), the same for both periods (Gabriel, 2026-12-17). Each flash gets the mean trace of all empty flash slots (no flash) of the same
 period and gap class subtracted. Flash times are set by the task, so these slots
 are a fair control without a match on pre-flash firing (the printed pre-flash
 difference checks it). The nearest-slot match of flash_prefiring reuses a few
-slots for many flashes; on synthetic units it made each unit 3x noisier. "pre-flash
-baseline only" leaves out the empty slot.
+slots for many flashes; on synthetic units it made each unit 3x noisier. In flash
+minus empty slot the pre-stimulus rate cancels exactly. Checks: "pre-stimulus
+only" leaves out the empty slot, so a higher firing level post-exit counts;
+"40 ms before each flash" takes each event minus its own -40 to 0 ms.
 
 Measure: raw 1 ms counts, no smoothing. Main: the signed mean over 15-70 ms after
 the flash. It has no selection bias and counts suppression. Check: +-20 ms around
@@ -47,6 +50,7 @@ import pandas as pd
 from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
+from thesis.ephys.analyses.glm.peaks import prestim_rate
 from thesis.plotting import MOUSE_MARKERS, OBSERVED_COLOR, REFERENCE_COLOR, SLIDE_STYLE
 
 DRAWS = 1000
@@ -57,12 +61,17 @@ WINDOW = slice(55, 110)  # 15-70 ms; traces start at -40 ms
 LIMIT_PERCENTILE = 99  # display limit of the scatter
 
 
-def prepare(spikes, rate, events, min_slots):
+def prepare(spikes, rate, events, min_slots, prestim=0.0, local=False):
     """Return unit x flash x time traces without and with the empty-slot control,
-    and the period, trial and gap-mix weight of each flash."""
+    and the period, trial and gap-mix weight of each flash.
+
+    Baseline: `prestim` (each unit), or with `local` the 40 ms before each event.
+    """
     z = spikes * (1000 / rate.astype(np.float32))[:, None, None]
+    z -= np.reshape(prestim, (-1, 1, 1)).astype(np.float32)
     pre = z[..., :40].mean(-1)
-    z -= pre[..., None]
+    if local:
+        z -= pre[..., None]
     ms, slots = events[:, 5], events[:, 2]
     period = np.full(len(events), -1)
     for p, (lo, hi) in enumerate(PERIODS):
@@ -146,17 +155,23 @@ def mouse(name, root, seed):
     rng = np.random.default_rng(seed)
     d = np.load(root / "sessions" / f"{name}.npz")
     spikes, rate, events = d["spikes"], d["rate"], d["events"]
+    prestim = prestim_rate(root / "prestim" / f"{name}.npz")
     rows, units = [], {}
     for label, slots in [("main", MIN_SLOTS), ("all gaps", 3)]:
         print(name[:6], label)
-        only, control, period, trial, w = prepare(spikes, rate, events, slots)
+        only, control, period, trial, w = prepare(spikes, rate, events, slots, prestim)
         r = per_period(control[..., WINDOW].mean(-1), w, period)
         measures = {label: r}
         if label == "main":
             units = dict(in_port=r[:, 0], post_exit=r[:, 1])
-            measures["pre-flash baseline only"] = per_period(
+            measures["pre-stimulus only"] = per_period(
                 only[..., WINDOW].mean(-1), w, period
             )
+            _, local, *_ = prepare(spikes, rate, events, slots, local=True)
+            measures["40 ms before each flash"] = per_period(
+                local[..., WINDOW].mean(-1), w, period
+            )
+            del local
             peak, signs, changes = split_response(control, w, period, trial, rng)
             measures["+-20 ms around largest |response|, halves"] = peak
             # Bootstrap over trials: interval and detectable change.

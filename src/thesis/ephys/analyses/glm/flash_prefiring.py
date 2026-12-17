@@ -23,12 +23,21 @@ also keeps 120 ms gaps (a printed check):
   returns to the mean of its period, which would look like a response.
 "Not matched" takes random pairs of the same session and gap class instead.
 
+Baseline: the pre-stimulus rate of each unit (`peaks.prestim_rate`, -40 to 0 ms
+before the first flash of the trial, all trials) is taken from every trace
+(Gabriel, 2026-12-17). In flash minus empty slot it cancels exactly, so those
+measures need no second correction. The match stays on the firing before each
+flash. The 40 ms before each flash is printed as the check "40 ms before each
+flash".
+
 Measures (post-exit minus in-port; response window 15-70 ms):
 - rise: mean evoked firing. size: the usual measure, mean evoked firing within
   20 ms of its largest 10 ms bin (`peaks.window_peak`, search from 20 ms).
 - 25% time: when 25% of the evoked spikes up to 80 ms have arrived
-  (`peaks.evoked_time`, raw 1 ms bins), after the empty-slot subtraction, and
-  without it ("flash only"). Plotted traces are smoothed, measures are not.
+  (`peaks.evoked_time`, raw 1 ms bins), of flash minus empty slot; also of the
+  flash alone with the pre-stimulus baseline (a higher level before the flash
+  makes it early) and with the 40 ms before each flash. Plotted traces are
+  smoothed, measures are not.
 - unit size: RMS evoked response of single units in 5 ms count bins, from two
   halves of trials.
 - slope: change of the evoked rise for each unit of pre-flash firing, inside a
@@ -60,7 +69,7 @@ from thesis.ephys.analyses.glm.flash_exit_matched import (
     mouse_means,
 )
 from thesis.ephys.analyses.glm.flash_exit_matched import label as write
-from thesis.ephys.analyses.glm.peaks import evoked_time, window_peak
+from thesis.ephys.analyses.glm.peaks import evoked_time, prestim_rate, window_peak
 from thesis.plotting import OBSERVED_COLOR, PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE
 
 CALIPER = 0.05
@@ -162,7 +171,6 @@ def one_split(z, trial, after, gap, flash, exit_ms, rng, near_ms=None):
                     r = z[np.ix_(halves[b], m[0])].mean(1) - z[
                         np.ix_(halves[b], m[1])
                     ].mean(1)
-                    r -= r[:, :40].mean(1, keepdims=True)
                     parts.append(r[:, WINDOW].reshape(len(r), -1, 5).mean(-1))
                 if len(parts) == 2:
                     power[s, c, j] = (parts[0] * parts[1]).mean() * len(f)
@@ -195,42 +203,59 @@ def combine(sessions, rows):
     traces, power, count, slopes = (
         np.sum([s[i][rows] for s in sessions], 0, dtype=float) for i in range(4)
     )
-    traces = traces / count[..., None, None, None]
-    based = traces - traces[..., :40].mean(-1, keepdims=True)
-    evoked = based[..., [0, 2], :] - based[..., [1, 3], :]
+    traces = traces / count[..., None, None, None]  # minus the pre-stimulus rate
+    based = traces - traces[..., :40].mean(-1, keepdims=True)  # the 40 ms check
+    evoked = traces[..., [0, 2], :] - traces[..., [1, 3], :]
     trace = evoked[..., 0, :].mean((0, 1))
-    size = window_peak(
-        trace.reshape(*trace.shape[:-1], -1, 10).mean(-1), BIN_MS, start_ms=20
-    )
+    flash, empty = (traces[..., k, :].mean((0, 1)) for k in (0, 1))
+    checked = (based[..., 0, :] - based[..., 1, :]).mean((0, 1))
+
+    def size_of(x):
+        return window_peak(
+            x.reshape(*x.shape[:-1], -1, 10).mean(-1), BIN_MS, start_ms=20
+        )
+
     ratio = slopes[..., 0].sum((0, 1)) / slopes[..., 1].sum((0, 1))
     result = {
         "pre": traces[..., 0, :40].mean(-1).mean((0, 1)),
-        "rise, no empty-slot control": based[..., 0, WINDOW].mean(-1).mean((0, 1)),
+        "rise, no empty-slot control": traces[..., 0, WINDOW].mean(-1).mean((0, 1)),
         "rise": evoked[..., 0, WINDOW].mean(-1).mean((0, 1)),
-        "size": size,
-        **{f"{f}% time": evoked_time(trace, f / 100) for f in (10, 25, 50, 75)},
-        "25% time up to 50 ms": evoked_time(trace, 0.25, 50),
-        "25% time, flash only": evoked_time(based[..., 0, :].mean((0, 1)), 0.25),
+        "rise, 40 ms before each flash": (based[..., 0, WINDOW] - based[..., 1, WINDOW])
+        .mean(-1)
+        .mean((0, 1)),
+        "size": size_of(trace),
+        "size, flash only": size_of(flash),
+        "size, empty slot only": size_of(empty),
+        "size, 40 ms before each flash": size_of(checked),
+        **{
+            f"{f}% time": evoked_time(trace, f / 100, baseline=0)
+            for f in (10, 25, 50, 75)
+        },
+        "25% time up to 50 ms": evoked_time(trace, 0.25, 50, baseline=0),
+        "25% time, flash only, pre-stimulus": evoked_time(flash, 0.25, baseline=0),
+        "25% time, 40 ms before each flash": evoked_time(checked, 0.25),
         "unit size": np.sqrt(np.maximum((power / count[..., None]).mean((0, 1)), 0)),
     }
     return result, ratio[:, 1] - ratio[:, 0], trace
 
 
 def load(f, min_slots=4):
+    """Return firing ÷ mean rate minus the pre-stimulus rate, events, and that rate."""
     d = np.load(f)
+    prestim = prestim_rate(f.parents[1] / "prestim" / f.name).astype(np.float32)
     z = (
         d["spikes"].astype(np.float32)
         * 1000
         / d["rate"][:, None, None].astype(np.float32)
-    )
+    ) - prestim[:, None, None]
     ms = d["events"][:, 5]
     keep = ((ms >= -480) & (ms < -40)) | ((ms >= 0) & (ms < 160))
     keep &= d["events"][:, 2] >= min_slots  # gap in 40 ms slots
-    return z[:, keep], d["events"][keep]
+    return z[:, keep], d["events"][keep], prestim.mean()
 
 
 def job(f, isolated=False, draws=DRAWS, near_ms=None, min_slots=4):
-    z, events = load(f, min_slots)
+    z, events, level = load(f, min_slots)
     if isolated:
         keep = events[:, 4] >= 79
         z, events = z[:, keep], events[keep]
@@ -238,6 +263,7 @@ def job(f, isolated=False, draws=DRAWS, near_ms=None, min_slots=4):
         f.stem,
         len(z),
         session(z, events, draws, seed=int(f.stem[7:15]), near_ms=near_ms),
+        level,
     )
 
 
@@ -249,12 +275,14 @@ def run(root, workers=8):
         with Pool(workers) as pool:
             done = pool.map(partial(job, draws=draws, **options), files, chunksize=1)
         for mouse in sorted({name[:6] for name, *_ in done}):
-            sessions = [x for name, _, x in done if name[:6] == mouse]
+            sessions = [x for name, _, x, _ in done if name[:6] == mouse]
             pairs = sum(
                 x[2][:SPLITS].mean((0, 1)) / n
-                for name, n, x in done
+                for name, n, x, _ in done
                 if name[:6] == mouse
             )
+            # one session per mouse: the pre-stimulus rate of its population
+            level = np.mean([v for name, *_, v in done if name[:6] == mouse])
             main = combine(sessions, slice(0, SPLITS))
             boot = [
                 combine(
@@ -289,7 +317,8 @@ def run(root, workers=8):
                     if boot
                     else [np.nan] * 2
                 )
-                scaling = main[0]["rise"][0, j] / main[0]["pre"][0, j]
+                pre = main[0]["pre"][0, j] + level  # back to firing ÷ mean rate
+                scaling = main[0]["rise"][0, j] / pre
                 slope_rows.append([label, mouse, period, main[1][j], lo, hi, scaling])
             if label == "main":
                 curves[mouse] = np.array([main[2], *(b[2] for b in boot)])
@@ -351,7 +380,11 @@ def plot(root, table):
         for ax, metric, text in zip(
             rest,
             ["pre", "size", "unit size"],
-            ["pre-flash firing,", "flash response,", "response of each unit,"],
+            [
+                "pre-flash firing minus\npre-stimulus,",
+                "flash minus no flash,",
+                "response of each unit,",
+            ],
         ):
             for i, condition in enumerate(CONDITIONS):
                 g = table[(table.metric == metric) & (table.condition == condition)]

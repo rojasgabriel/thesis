@@ -12,10 +12,15 @@ set of flash_exit_matched (nonfirst, gap of >=160 ms, -480 to -40 ms and 0 to
 numbers of in-port and post-exit flashes in each gap class (160, 200-240,
 >=280 ms; a random choice). "long gap" keeps only gaps of >=280 ms; "all gaps"
 also keeps 120 ms gaps (a printed check). The response
-window is 15-70 ms. Baseline: the mean of each unit 40-0 ms before the flash, as
-in flash_shape. The "centered" control removes the mean of the response window
-instead, so an offset after the flash cannot count as a response; it makes
-every width look shorter. Sampling unit: the mouse; the figure shows the mean
+window is 15-70 ms. Baseline: the pre-stimulus rate of each unit
+(`peaks.prestim_rate`, -40 to 0 ms before the first flash of the trial, all
+trials), the same for both periods (Gabriel, 2026-12-17). A higher firing level
+post-exit then counts in the size, width and alignment of each unit; "40 ms
+before each flash" (the mean of each unit 40-0 ms before the flash) is the
+check without that level. The "centered" control removes the mean of the
+response window instead, so an offset after the flash cannot count as a
+response; it makes every width look shorter. Synchrony counts spike pairs and
+has no baseline. Sampling unit: the mouse; the figure shows the mean
 and the SEM between mice. The printed intervals of one mouse resample its trials
 and its units (1000 draws); for synchrony, a jackknife over trials with a normal
 approximation.
@@ -45,22 +50,24 @@ from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm.flash_exit_matched import figure, mouse_means
+from thesis.ephys.analyses.glm.peaks import prestim_rate
 from thesis.plotting import PERIOD_COLORS, SLIDE_STYLE
 
 LAGS = 40  # at most this many time shifts (bins)
 DRAWS = 1000
 METRICS = ["own_size", "own_width", "alignment", "synchrony"]
-# label: (start ms, stop ms, remove the window mean, only flashes with no flash for
-# 120 ms, count bin ms)
+# label: (start ms, stop ms, baseline, only flashes with no flash for 120 ms, count
+# bin ms); baseline: "prestim", "flash" (40 ms before each flash) or "window" mean
 ANALYSES = {
-    "main": (15, 70, False, False, 5),
-    "isolated": (15, 70, False, True, 5),
-    "centered": (15, 70, True, False, 5),
-    "wide": (0, 100, False, False, 5),
-    "long gap": (15, 70, False, False, 5),
-    "all gaps": (15, 70, False, False, 5),
-    "1 ms bins": (15, 70, False, False, 1),
-    "10 ms bins": (20, 70, False, False, 10),
+    "main": (15, 70, "prestim", False, 5),
+    "40 ms before each flash": (15, 70, "flash", False, 5),
+    "isolated": (15, 70, "prestim", True, 5),
+    "centered": (15, 70, "window", False, 5),
+    "wide": (0, 100, "prestim", False, 5),
+    "long gap": (15, 70, "prestim", False, 5),
+    "all gaps": (15, 70, "prestim", False, 5),
+    "1 ms bins": (15, 70, "prestim", False, 1),
+    "10 ms bins": (20, 70, "prestim", False, 10),
 }
 
 
@@ -97,7 +104,7 @@ def half_width(curve):
     return k - 1 + (curve[k - 1] - curve[0] / 2) / (curve[k - 1] - curve[k])
 
 
-def prepare(spikes, trials, start, stop, center, bin_ms, rate=1.0):
+def prepare(spikes, trials, start, stop, base, bin_ms, rate=1.0, prestim=0.0):
     """Sum the flashes of each trial in count bins, ÷ mean rate, minus the baseline."""
     _, ids = np.unique(trials, return_inverse=True)
     totals = np.zeros((ids.max() + 1, spikes.shape[0], spikes.shape[2]))
@@ -105,8 +112,11 @@ def prepare(spikes, trials, start, stop, center, bin_ms, rate=1.0):
     totals /= np.reshape(rate, (-1, 1))
     x = totals[..., 40 + start : 40 + stop]
     x = x.reshape(*x.shape[:2], -1, bin_ms).mean(-1)
-    baseline = x if center else totals[..., :40]
-    return x - baseline.mean(-1, keepdims=True), np.bincount(ids)
+    flashes = np.bincount(ids)
+    if base == "prestim":  # summed over the flashes of the trial
+        return x - flashes[:, None, None] * np.reshape(prestim, (1, -1, 1)), flashes
+    baseline = x if base == "window" else totals[..., :40]
+    return x - baseline.mean(-1, keepdims=True), flashes
 
 
 def shape(x, flashes, w, v, own_trial):
@@ -150,6 +160,7 @@ def run(root):
         mouse = name[:6]
         data = np.load(root / "sessions" / f"{name}.npz")
         events, spikes = data["events"], data["spikes"]
+        prestim = prestim_rate(root / "prestim" / f"{name}.npz")
         rows_of = flashes_of(events, rng)
         all_rows = flashes_of(events, rng, 3)
         print(
@@ -159,7 +170,7 @@ def run(root):
             "all gaps",
             len(all_rows[0]),
         )
-        for label, (start, stop, center, isolated, bin_ms) in ANALYSES.items():
+        for label, (start, stop, base, isolated, bin_ms) in ANALYSES.items():
             v = np.ones((DRAWS + 1, len(spikes)))
             v[1:] = rng.multinomial(len(spikes), v[0] / len(spikes), DRAWS)
             draws = DRAWS if label == "main" else 0
@@ -172,7 +183,9 @@ def run(root):
                 if label == "long gap":
                     keep = keep[events[keep, 2] >= 7]
                 y, ids = spikes[:, keep], events[keep, 0]
-                x, flashes = prepare(y, ids, start, stop, center, bin_ms, data["rate"])
+                x, flashes = prepare(
+                    y, ids, start, stop, base, bin_ms, data["rate"], prestim
+                )
                 own_trial = lag_products(x)
                 n = len(x)
                 w = np.ones((draws + 1, n))
@@ -289,7 +302,7 @@ def demo():
         latency = 42 + spread * rng.standard_normal((150, 1)).clip(-2, 2)
         rate = 0.01 + 0.06 * np.exp(-((time - latency) ** 2) / (2 * width**2))
         y = rng.random((150, 60, 160)) < rate[:, None]
-        x, flashes = prepare(y, np.arange(60), 15, 70, False, 5)
+        x, flashes = prepare(y, np.arange(60), 15, 70, "flash", 5)
         _, own, between = shape(x, flashes, np.ones(60), np.ones(150), lag_products(x))
         result[name] = (
             half_width(own) * 5,
