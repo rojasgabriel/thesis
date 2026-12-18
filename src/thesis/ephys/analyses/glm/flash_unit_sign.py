@@ -22,7 +22,7 @@ only" leaves out the empty slot, so a higher firing level post-exit counts;
 "40 ms before each flash" takes each event minus its own -40 to 0 ms.
 
 Measure: raw 1 ms counts, no smoothing. Main: the signed mean over 15-70 ms after
-the flash. It has no selection bias and counts suppression. Check: +-20 ms around
+the flash. It has no selection bias and counts suppression. Check: +-10 ms around
 the 10 ms bin (20-100 ms) of the largest absolute response, chosen in one half of
 the trials and measured in the other half (both ways, mean of `SPLITS` splits).
 
@@ -50,7 +50,7 @@ import pandas as pd
 from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
-from thesis.ephys.analyses.glm.peaks import prestim_rate
+from thesis.ephys.analyses.glm.peaks import PEAK_HALF_MS, prestim_rate
 from thesis.plotting import MOUSE_MARKERS, OBSERVED_COLOR, REFERENCE_COLOR, SLIDE_STYLE
 
 DRAWS = 1000
@@ -117,7 +117,7 @@ def halves_of(trial, rng):
 
 
 def split_response(trace, w, period, trial, rng):
-    """Return the +-20 ms response (units x 2) and the sign-split changes."""
+    """Return the +-10 ms response (units x 2) and the sign-split changes."""
     peak, signs, changes = [], [], []
     m = trace[..., WINDOW].mean(-1)
     for _ in range(SPLITS):
@@ -129,7 +129,7 @@ def split_response(trace, w, period, trial, rng):
             )
             bins = choose[..., 60:140].reshape(*choose.shape[:2], 8, 10).mean(-1)
             center = 65 + 10 * np.abs(bins).argmax(-1)
-            index = center[..., None] + np.arange(-20, 20)
+            index = center[..., None] + np.arange(-PEAK_HALF_MS, PEAK_HALF_MS)
             peak.append(np.take_along_axis(measure, index, -1).mean(-1))
             r = per_period(m, w * a, period)
             signs.append(np.sign([r.mean(1), r[:, 0]]))  # both periods, in-port
@@ -173,7 +173,7 @@ def mouse(name, root, seed):
             )
             del local
             peak, signs, changes = split_response(control, w, period, trial, rng)
-            measures["+-20 ms around largest |response|, halves"] = peak
+            measures["+-10 ms around largest |response|, halves"] = peak
             # Bootstrap over trials: interval and detectable change.
             m = control[..., WINDOW].mean(-1)
             names, ids = np.unique(trial, return_inverse=True)

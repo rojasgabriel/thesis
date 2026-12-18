@@ -32,7 +32,8 @@ flash".
 
 Measures (post-exit minus in-port; response window 15-70 ms):
 - rise: mean evoked firing. size: the usual measure, mean evoked firing within
-  20 ms of its largest 10 ms bin (`peaks.window_peak`, search from 20 ms).
+  10 ms of the center of its largest 10 ms bin (`peaks.window_peak`, raw 1 ms
+  bins, search from 20 ms).
 - 25% time: when 25% of the evoked spikes up to 80 ms have arrived
   (`peaks.evoked_time`, raw 1 ms bins), of flash minus empty slot; also of the
   flash alone with the pre-stimulus baseline (a higher level before the flash
@@ -63,7 +64,7 @@ from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm.flash_exit_matched import (
-    BIN_MS,
+    MS,
     across,
     figure,
     mouse_means,
@@ -211,9 +212,7 @@ def combine(sessions, rows):
     checked = (based[..., 0, :] - based[..., 1, :]).mean((0, 1))
 
     def size_of(x):
-        return window_peak(
-            x.reshape(*x.shape[:-1], -1, 10).mean(-1), BIN_MS, start_ms=20
-        )
+        return window_peak(x, MS, start_ms=20)
 
     ratio = slopes[..., 0].sum((0, 1)) / slopes[..., 1].sum((0, 1))
     result = {

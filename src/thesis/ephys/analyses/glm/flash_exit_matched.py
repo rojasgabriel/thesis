@@ -10,10 +10,14 @@ firing before a flash is higher post-exit, every size is also given for empty
 flash slots: if both rise alike, the firing level rises, not the response.
 
 Response: the usual flash peak (`peaks.window_peak`): the mean population firing
-within 20 ms of the largest 10 ms bin, found in each group of flashes apart,
+within 10 ms of the center of the largest 10 ms bin (20 bins of 1 ms, raw),
+found in each group of flashes apart,
 minus the baseline. The search starts at 20 ms and not at
 30 ms, because the post-exit peak is at about 25-35 ms; the result with the
-usual 30 ms is printed too. The
+usual 30 ms is printed too. "flash minus empty" is the same measure of the
+flash trace minus the empty-slot trace. The largest bin of the same trials holds
+noise, more so with few flashes, so "split half" finds the peak in one half of
+the trials and measures the other half (both ways, mean of `SPLITS` splits). The
 timing is the time when 10, 25, 50 and 75% of the evoked spikes up to 80 ms have
 arrived (`peaks.evoked_time`, raw 1 ms bins), with three baselines side by side:
 "pre-stimulus" (a higher level before the flash makes it early; in-port firing
@@ -84,11 +88,12 @@ from thesis.plotting import (
 
 STEPS = np.arange(-480, 361, 40)
 CENTERS = STEPS[:-1] + 20
-BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
+MS = np.arange(-40, 120) + 0.5  # centers of the 1 ms bins
 STARTS = {"": 20, ", search from 30 ms": 30}  # start of the peak search
 CHECK = ", 40 ms before each flash"  # the old baseline, a named check
 TIMING = "minus empty slot"  # timing baseline drawn in the figures
 DRAWS = 1000
+SPLITS = 200
 FRACTIONS = [10, 25, 50, 75]  # % of the evoked spikes
 EXIT = ["all flashes", "same time in trial", "same body speed"]
 ISOLATED = "isolated flashes"
@@ -175,7 +180,6 @@ def comparisons(e):
 
 def analyze(e, z, draws, rng):
     """Return the group means for each comparison (draw x group), traces and curves."""
-    binned = z.reshape(len(z), -1, 10).mean(-1)
     ids = np.unique(e.session * 1e5 + e.trial, return_inverse=True)[1]
     by_session = [np.unique(ids[e.session == s]) for s in e.session.unique()]
     copies = np.ones((draws + 1, ids.max() + 1))
@@ -183,6 +187,10 @@ def analyze(e, z, draws, rng):
         copies[d] = 0
         for k in by_session:
             np.add.at(copies[d], rng.choice(k, len(k)), 1)
+    half = np.zeros((SPLITS, ids.max() + 1))
+    for h in half:
+        for k in by_session:
+            h[rng.permutation(k)[: len(k) // 2]] = 1
 
     def average(rows, group, n, weights, y):
         """Return the weighted mean of y in each of n groups."""
@@ -196,7 +204,7 @@ def analyze(e, z, draws, rng):
                 ]
             )
 
-    means, traces, info, ones = {}, {}, {}, {}
+    means, traces, info, ones, halves = {}, {}, {}, {}, {}
     empty = e.assign(flash=~e.flash)
     for source, table in [("flash", e), ("empty", empty)]:
         for name, (mask, by, extra) in comparisons(table).items():
@@ -207,17 +215,25 @@ def analyze(e, z, draws, rng):
             values, shapes = {k: [] for k in [*STARTS, CHECK]}, []
             for c in copies:
                 w = balance(cell, group, base * c[ids[rows]])
-                trace = average(rows, group, 2, w, binned)
+                trace = average(rows, group, 2, w, z)
                 for k, start in STARTS.items():
-                    values[k].append(window_peak(trace, BIN_MS, start_ms=start))
+                    values[k].append(window_peak(trace, MS, start_ms=start))
                 values[CHECK].append(
-                    window_peak(trace, BIN_MS, start_ms=20) - trace[:, :4].mean(-1)
+                    window_peak(trace, MS, start_ms=20) - trace[:, :40].mean(-1)
                 )
                 if len(shapes) <= 300:
-                    shapes.append(average(rows, group, 2, w, z))
+                    shapes.append(trace)
             for k, v in values.items():
                 means[source, name + k] = np.array(v)
             ones[source, name] = np.array(shapes)
+            halves[source, name] = np.array(
+                [
+                    average(
+                        rows, group, 2, balance(cell, group, base * c[ids[rows]]), z
+                    )
+                    for c in (*half, *(1 - half))
+                ]
+            )
             if source == "flash":
                 traces[name] = ones[source, name]
                 w = balance(cell, group, base)
@@ -234,6 +250,19 @@ def analyze(e, z, draws, rng):
                         round(s[group == g].mean(), 2) for g in (0, 1)
                     ]
     for name, y in traces.items():
+        means["flash minus empty", name] = window_peak(
+            y - ones["empty", name], MS, start_ms=20
+        )
+        flash, no_flash = halves["flash", name], halves["empty", name]
+        for source, x in [
+            ("flash", flash),
+            ("empty", no_flash),
+            ("flash minus empty", flash - no_flash),
+        ]:
+            other = np.roll(x, SPLITS, 0)  # the other half of each split
+            v = window_peak(x, MS, latency_from=other, start_ms=20)
+            v[np.isnan(other).any(-1)] = np.nan
+            means[source, name + ", split half"] = np.nanmean(v, 0)[None]
         for base, x, b in [
             ("pre-stimulus", y, 0),
             ("minus empty slot", y - ones["empty", name], 0),
@@ -258,8 +287,8 @@ def analyze(e, z, draws, rng):
         base = e.weight.to_numpy()[rows]
         values = [
             window_peak(
-                average(rows, group, size, base * c[ids[rows]], binned),
-                BIN_MS,
+                average(rows, group, size, base * c[ids[rows]], z),
+                MS,
                 start_ms=20,
             )
             for c in copies
@@ -306,17 +335,13 @@ def report(done):
                 ("second", v[:, 1]),
                 ("difference", diff),
             ]:
-                rows.append(
-                    [
-                        mouse,
-                        source,
-                        name,
-                        what,
-                        x[0],
+                ci = [np.nan, np.nan, 0]  # split half: no trial draws
+                if len(x) > 1:
+                    ci = [
                         *np.nanpercentile(x[1:], [2.5, 97.5]),
                         np.isnan(x[1:]).mean(),
                     ]
-                )
+                rows.append([mouse, source, name, what, x[0], *ci])
     df = pd.DataFrame(
         rows, columns="mouse source name what value lo hi undefined".split()
     )
@@ -411,7 +436,7 @@ def plot(root, done, df):
     """Plot means of the mice; every error is the SEM between mice."""
     orange, green = PERIOD_COLORS.values()
     mice = [r[0] for r in done]
-    size = "flash response, ±20 ms\naround peak (÷ mean rate)"
+    size = "flash response, ±10 ms\naround peak (÷ mean rate)"
     change = "firing minus pre-stimulus\n(÷ mean rate)"
     with plt.rc_context(SLIDE_STYLE):
         fig, (a, b, c, d) = figure(4, (15.5, 4.3), left=0.06, wspace=0.42)
@@ -478,7 +503,8 @@ def plot(root, done, df):
         names = ["all\nflashes", "same time\nin trial", "same body\nspeed"]
         differences(a, df, EXIT, names, ["black"] * 3, shift=-0.4, step=1.6)
         differences(a, df, EXIT, names, [REFERENCE_COLOR] * 3, "empty", 0.25, 1.6)
-        a.set_ylabel("±20 ms around peak, post-exit\nminus in-port (÷ mean rate)")
+        a.margins(y=0.2)  # space for the labels
+        a.set_ylabel("±10 ms around peak, post-exit\nminus in-port (÷ mean rate)")
         label(a, "flash", 0.98)
         label(a, "no flash", 0.89, REFERENCE_COLOR)
         names = [f"{p}, {s}" for s in SIDE for p in ("in-port", "post-exit")]
