@@ -33,7 +33,7 @@ flash".
 Measures (post-exit minus in-port; response window 15-70 ms):
 - rise: mean evoked firing. size: the usual measure, mean evoked firing within
   10 ms of the center of its largest 10 ms bin (`peaks.window_peak`, raw 1 ms
-  bins, search from 20 ms).
+  bins, search from 0 to 120 ms).
 - 25% time: when 25% of the evoked spikes up to 80 ms have arrived
   (`peaks.evoked_time`, raw 1 ms bins), of flash minus empty slot; also of the
   flash alone with the pre-stimulus baseline (a higher level before the flash
@@ -212,7 +212,7 @@ def combine(sessions, rows):
     checked = (based[..., 0, :] - based[..., 1, :]).mean((0, 1))
 
     def size_of(x):
-        return window_peak(x, MS, start_ms=20)
+        return window_peak(x, MS)
 
     ratio = slopes[..., 0].sum((0, 1)) / slopes[..., 1].sum((0, 1))
     result = {

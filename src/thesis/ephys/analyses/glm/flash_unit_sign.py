@@ -23,8 +23,9 @@ only" leaves out the empty slot, so a higher firing level post-exit counts;
 
 Measure: raw 1 ms counts, no smoothing. Main: the signed mean over 15-70 ms after
 the flash. It has no selection bias and counts suppression. Check: +-10 ms around
-the 10 ms bin (20-100 ms) of the largest absolute response, chosen in one half of
-the trials and measured in the other half (both ways, mean of `SPLITS` splits).
+the 10 ms bin (0-120 ms, `peaks.window_peak`) of the largest absolute response,
+chosen in one half of the trials and measured in the other half (both ways, mean
+of `SPLITS` splits).
 
 Excited more excited? The sign of each unit comes from one half of the trials and
 the change from the other half, so regression to the mean cannot make the effect.
@@ -50,13 +51,14 @@ import pandas as pd
 from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
-from thesis.ephys.analyses.glm.peaks import PEAK_HALF_MS, prestim_rate
+from thesis.ephys.analyses.glm.peaks import prestim_rate, window_peak
 from thesis.plotting import MOUSE_MARKERS, OBSERVED_COLOR, REFERENCE_COLOR, SLIDE_STYLE
 
 DRAWS = 1000
 SPLITS = 50
 MIN_SLOTS = 4  # gap in 40 ms slots: 4 = 160 ms
 PERIODS = [(-480, -40), (0, 160)]
+MS = np.arange(-40, 120) + 0.5  # centers of the 1 ms bins
 WINDOW = slice(55, 110)  # 15-70 ms; traces start at -40 ms
 LIMIT_PERCENTILE = 99  # display limit of the scatter
 
@@ -127,10 +129,8 @@ def split_response(trace, w, period, trial, rng):
                 per_period(trace, w * a, period),
                 per_period(trace, w * b, period),
             )
-            bins = choose[..., 60:140].reshape(*choose.shape[:2], 8, 10).mean(-1)
-            center = 65 + 10 * np.abs(bins).argmax(-1)
-            index = center[..., None] + np.arange(-PEAK_HALF_MS, PEAK_HALF_MS)
-            peak.append(np.take_along_axis(measure, index, -1).mean(-1))
+            bins = np.abs(choose.reshape(*choose.shape[:2], -1, 10).mean(-1))
+            peak.append(window_peak(measure, MS, latency_from=bins.repeat(10, -1)))
             r = per_period(m, w * a, period)
             signs.append(np.sign([r.mean(1), r[:, 0]]))  # both periods, in-port
             r = per_period(m, w * b, period)

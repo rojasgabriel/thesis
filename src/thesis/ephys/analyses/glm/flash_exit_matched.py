@@ -12,9 +12,8 @@ flash slots: if both rise alike, the firing level rises, not the response.
 Response: the usual flash peak (`peaks.window_peak`): the mean population firing
 within 10 ms of the center of the largest 10 ms bin (20 bins of 1 ms, raw),
 found in each group of flashes apart,
-minus the baseline. The search starts at 20 ms and not at
-30 ms, because the post-exit peak is at about 25-35 ms; the result with the
-usual 30 ms is printed too. "flash minus empty" is the same measure of the
+minus the baseline. The search runs from 0 to 120 ms (Gabriel, 2026-12-17).
+"flash minus empty" is the same measure of the
 flash trace minus the empty-slot trace. The largest bin of the same trials holds
 noise, more so with few flashes, so "split half" finds the peak in one half of
 the trials and measures the other half (both ways, mean of `SPLITS` splits). The
@@ -89,7 +88,6 @@ from thesis.plotting import (
 STEPS = np.arange(-480, 361, 40)
 CENTERS = STEPS[:-1] + 20
 MS = np.arange(-40, 120) + 0.5  # centers of the 1 ms bins
-STARTS = {"": 20, ", search from 30 ms": 30}  # start of the peak search
 CHECK = ", 40 ms before each flash"  # the old baseline, a named check
 TIMING = "minus empty slot"  # timing baseline drawn in the figures
 DRAWS = 1000
@@ -212,15 +210,12 @@ def analyze(e, z, draws, rng):
             cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
             group = e.loc[rows, by].to_numpy()
             base = e.weight.to_numpy()[rows]
-            values, shapes = {k: [] for k in [*STARTS, CHECK]}, []
+            values, shapes = {k: [] for k in ("", CHECK)}, []
             for c in copies:
                 w = balance(cell, group, base * c[ids[rows]])
                 trace = average(rows, group, 2, w, z)
-                for k, start in STARTS.items():
-                    values[k].append(window_peak(trace, MS, start_ms=start))
-                values[CHECK].append(
-                    window_peak(trace, MS, start_ms=20) - trace[:, :40].mean(-1)
-                )
+                values[""].append(window_peak(trace, MS))
+                values[CHECK].append(values[""][-1] - trace[:, :40].mean(-1))
                 if len(shapes) <= 300:
                     shapes.append(trace)
             for k, v in values.items():
@@ -250,9 +245,7 @@ def analyze(e, z, draws, rng):
                         round(s[group == g].mean(), 2) for g in (0, 1)
                     ]
     for name, y in traces.items():
-        means["flash minus empty", name] = window_peak(
-            y - ones["empty", name], MS, start_ms=20
-        )
+        means["flash minus empty", name] = window_peak(y - ones["empty", name], MS)
         flash, no_flash = halves["flash", name], halves["empty", name]
         for source, x in [
             ("flash", flash),
@@ -260,7 +253,7 @@ def analyze(e, z, draws, rng):
             ("flash minus empty", flash - no_flash),
         ]:
             other = np.roll(x, SPLITS, 0)  # the other half of each split
-            v = window_peak(x, MS, latency_from=other, start_ms=20)
+            v = window_peak(x, MS, latency_from=other)
             v[np.isnan(other).any(-1)] = np.nan
             means[source, name + ", split half"] = np.nanmean(v, 0)[None]
         for base, x, b in [
@@ -289,7 +282,6 @@ def analyze(e, z, draws, rng):
             window_peak(
                 average(rows, group, size, base * c[ids[rows]], z),
                 MS,
-                start_ms=20,
             )
             for c in copies
         ]
