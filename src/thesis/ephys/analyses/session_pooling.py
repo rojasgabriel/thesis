@@ -35,8 +35,9 @@ Measures, post-exit minus in-port, from raw 1 ms counts of the population mean:
   subtracted, so the shared baseline cancels); 40 ms before each flash (check).
   With the pre-stimulus baseline the in-port time is undefined, because in-port
   firing stays below that baseline also during the response (`levels`).
-- size: the mean of the 10 ms bins within 20 ms of the largest bin (centers 20
-  to 120 ms), signed.
+- size: the flash peak (`peaks.window_peak`): the mean from -10 to +10 ms around
+  the center of the largest 10 ms bin from 0 to 120 ms, found in each period
+  apart, signed, with the same three baselines.
 All windows are used. An empty-slot window can hold the response to the next
 flash, so the values are not those of isolated flashes; main, A and B share this.
 
@@ -78,12 +79,11 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from thesis.behavior.trials import RECORDED
-from thesis.ephys.analyses.glm.peaks import evoked_time
+from thesis.ephys.analyses.glm.peaks import evoked_time, window_peak
 
 OUT_DIR = Path("results/session_pooling")
 MATCH_DIR = Path("results/unit_match")
 LAGS_MS = np.arange(-40, 120)
-BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
 MIN_RATE_HZ = 2
 NEIGHBOUR_UM = 50
 DRAWS = 1000
@@ -92,6 +92,7 @@ MEASURES = (
     "25% time, pre-stimulus",
     "size, pre-stimulus",
     "25% time, flash minus empty slot",
+    "size, flash minus empty slot",
     "25% time, 40 ms before each flash",
     "size, 40 ms before each flash",
 )
@@ -254,24 +255,21 @@ def weighted_sums(d: dict, copies: np.ndarray) -> tuple:
     return total, weight, evoked, evoked_weight
 
 
-def size(trace: np.ndarray) -> float:
-    """Return the mean of the 10 ms bins within 20 ms of the largest one."""
-    binned = trace.reshape(-1, 10).mean(-1)
-    search = (BIN_MS >= 20) & (BIN_MS < 120)
-    at = BIN_MS[search][binned[search].argmax()]
-    return binned[np.abs(BIN_MS - at) <= 20].mean()
-
-
 def measures(trace: np.ndarray, evoked: np.ndarray) -> np.ndarray:
     """Return `MEASURES`, post-exit minus in-port; traces are (group, ms)."""
     flash = trace - trace[:, :40].mean(1, keepdims=True)
+
+    def size(x):
+        return np.subtract(*window_peak(x, LAGS_MS + 0.5)[::-1])
+
     return np.array(
         [
             np.subtract(*evoked_time(trace, 0.25, baseline=0)[::-1]),
-            size(trace[1]) - size(trace[0]),
+            size(trace),
             np.subtract(*evoked_time(evoked, 0.25, baseline=0)[::-1]),
+            size(evoked),
             np.subtract(*evoked_time(trace, 0.25)[::-1]),
-            size(flash[1]) - size(flash[0]),
+            size(flash),
         ]
     )
 
