@@ -5,7 +5,7 @@ mean of one mouse. How its 95% interval depends on the number of trials (T, give
 as post-exit flashes) and of units (U), and what one added session gives.
 
 Units, flashes, weights and alignment: those of `session_pooling` (units of the
-main session with >=2 spikes/s, divided by their mean rate; nonfirst flashes
+main session with >=2 spikes/s, divided by their mean firing rate; nonfirst flashes
 after a gap of >=160 ms; in-port from -480 ms and post-exit 0 to 160 ms from the
 center exit; the same total weight in each gap class). Baseline: the mean empty slot
 of the same session, period and gap class is subtracted, so the pre-stimulus
@@ -39,13 +39,16 @@ between mice, the part from noise inside the mice, and the rest. The rest is
 the lowest SEM that more data of these mice can give; it is 0 where the
 noise alone explains the SEM, and then it cannot be estimated.
 
-Panels (clean windows; top: 25% time, bottom: split-half peak height): a, d: width
-when trials, units or both are resampled; b, e: the width predicted from the main
-session against the width measured with added sessions; c, f: the predicted
+Figures (clean windows), one for the 25% time and one for the split-half peak height.
+a: width when trials, units or both are resampled; b: the width predicted from the
+main session against the width measured with added sessions; c: the predicted
 width against the amount of data. Mean of the mice +/- SEM; light markers: mice.
+For the 25% time in clean windows, b is no better than the rival (see `report`), so
+c holds for more data of the main session, not for added sessions.
 
 Needs the files of `session_pooling extract` and the UnitMatch tables. Writes
-results/glm/trials_or_units/<mouse>.pkl and figures/glm/trials_or_units.svg:
+results/glm/trials_or_units/<mouse>.pkl and
+figures/glm/trials_or_units_time.svg and _height.svg:
 
     sbatch -p normal -c 1 -t 04:00:00 -J pool_power -a 0-3 --wrap "OMP_NUM_THREADS=1 \\
         uv run python -m thesis.ephys.analyses.glm.trials_or_units run"
@@ -92,6 +95,7 @@ MEASURES = ("25% time", "size", "peak height, split half", "size, split half")
 KINDS = ("A", "B", "A+B")
 Z = norm.ppf(0.975)
 TRIALS, UNITS = "#0E7C7B", "#8C510A"
+SIZES = ("font.size", "axes.labelsize", "xtick.labelsize", "ytick.labelsize")
 
 
 # ---- resampling -------------------------------------------------------------
@@ -547,20 +551,27 @@ def report() -> None:
                 f"  {kind}, all sessions: {g.value.mean():.2f} +/- {g.value.sem():.2f}"
                 f" (within {within:.2f})"
             )
-    print(plot({m: r["clean"] for m, r in runs.items()}, found))
+    print(*plot({m: r["clean"] for m, r in runs.items()}, found))
 
 
 # ---- figure -------------------------------------------------------------------
 
 
-def plot(runs: dict, found: dict) -> Path:
+def plot(runs: dict, found: dict) -> list[Path]:
     sources = {"trials": TRIALS, "units": UNITS, "both": OBSERVED_COLOR}
     amounts = np.geomspace(1, 4, 25)
-    rows = ((0, "25% time", " (ms)"), (2, "split-half peak height", " (÷ mean rate)"))
-    with plt.rc_context(SLIDE_STYLE):
-        fig, axes = plt.subplots(2, 3, figsize=(15, 9))
-        fig.subplots_adjust(wspace=0.42, hspace=0.42)
-        for (j, name, unit), (a, b, c) in zip(rows, axes):
+    height_unit = "\n(÷ mean firing rate)"
+    figures = {
+        "_time": (0, "25% time", " (ms)"),
+        "_height": (2, "split-half peak height", height_unit),
+    }
+    paths = []
+    with plt.rc_context(SLIDE_STYLE | dict(zip(SIZES, (17, 17, 15, 15)))):
+        for suffix, (j, name, unit) in figures.items():
+            fig, (a, b, c) = plt.subplots(
+                1, 3, figsize=(17, 5.8), width_ratios=(1, 1.35, 1)
+            )
+            fig.subplots_adjust(wspace=0.55)
             t = found["clean", j]
             for x, (source, color) in enumerate(sources.items()):
                 v = t["noise"][source].to_numpy()
@@ -572,7 +583,7 @@ def plot(runs: dict, found: dict) -> Path:
                 a.text(x, -0.07, source, color=color, ha="center", va="top",
                        transform=a.get_xaxis_transform())  # fmt: skip
             a.set(xticks=[], xlim=(-0.5, 2.5), ylim=(0, None))
-            a.set_xlabel("what is resampled", labelpad=28)
+            a.set_xlabel("what is resampled", labelpad=42)
             a.set_ylabel(f"{name},\n95% interval width{unit}")
 
             real = t["real"]
@@ -589,7 +600,7 @@ def plot(runs: dict, found: dict) -> Path:
                 axis.set_ticks(ticks, [f"{v:g}" for v in ticks])
             b.minorticks_off()
             b.set_xlabel("predicted from the main session" + unit)
-            b.set_ylabel("measured with\nadded sessions" + unit)
+            b.set_ylabel("measured with\nadded sessions" + unit.replace("\n", " "))
 
             ends = []
             for source, color in sources.items():
@@ -615,15 +626,16 @@ def plot(runs: dict, found: dict) -> Path:
                 ends.append((mean[-1], source, color))
             at = -1.0
             for y, source, color in sorted(ends):
-                at = max(y, at + 0.075)
+                at = max(y, at + 0.08)
                 c.text(4.2, at, f"{source} × n", color=color, va="center")
             c.set(xscale="log", xlim=(1, 4.15), ylim=(0, 1.05))
             c.set_xticks([1, 2, 4], ["1", "2", "4"])
             c.minorticks_off()
             c.set_xlabel("amount of data, n (1 = main session)")
             c.set_ylabel("predicted interval width\n(÷ main session)")
-        label_panels(axes.flat, x=-0.24, y=1.03, size=17)
-        return save_figure(fig, OUT)
+            label_panels((a, b, c), x=-0.28, y=1.03, size=20)
+            paths.append(save_figure(fig, OUT.with_name(OUT.name + suffix)))
+    return paths
 
 
 def demo() -> None:
