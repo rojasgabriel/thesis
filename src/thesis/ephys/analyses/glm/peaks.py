@@ -10,9 +10,10 @@ another) uses this measure:
   for every analysis). The rate of the reference condition (the first of the
   pair) in `BASELINE_MS` before each flash is only a named check;
 - the peak (`window_peak`) is the mean baseline-corrected rate over the bins
-  within `PEAK_HALF_MS` of the largest bin with a center in `PEAK_MS`, found
-  in each condition apart (spikes/s). Since 2026-11-15 every analysis uses
-  it; the single-largest-bin `peaks` is removed.
+  within `PEAK_HALF_MS` of the center of the largest 10 ms bin in `PEAK_MS`,
+  found in each condition apart (spikes/s). No smoothing, also not for the
+  search. Since 2026-11-15 every analysis uses it; the single-largest-bin
+  `peaks` is removed.
 
 The same function gives the peak of the observed counts, of the rate of the
 fitted model, and of that rate with some terms set to 0. The units are those
@@ -44,10 +45,16 @@ from thesis.ephys.units import fetch_unit_table, sorting_key
 
 PSTH_BIN_MS = 10
 BASELINE_MS = (-40, 0)
-PEAK_MS = (30, 120)
+# The peak is searched from the flash on (2026-12-17, Gabriel: find where the peak
+# is). Before: from 30 ms, which missed the post-exit peak at about 25 ms. After
+# 120 ms the next flash can respond. A peak before about 20 ms cannot be visual;
+# for single units give one half of the trials as `latency_from` (noise picks).
+PEAK_MS = (0, 120)
 # Half-width of the window around the peak bin that gives the peak (2026-11-12,
-# Anne: a window, not the single largest bin). 20 ms = 5 bins of 10 ms.
-PEAK_HALF_MS = 20
+# Anne: a window, not the single largest bin). 10 ms since 2026-12-17 (Gabriel:
+# the response is fast); the window is 20 ms wide. Before: 20, in practice five
+# 10 ms bins = 50 ms.
+PEAK_HALF_MS = 10
 LAGS_MS = np.arange(BASELINE_MS[0], PEAK_MS[1])
 STIM_RESPONSE_PARAM_ID = 0
 # The flash-excited units of each session, {session: [unit id]} (`main`).
@@ -96,30 +103,38 @@ def excited_units(
 
 
 def window_peak(
-    binned: np.ndarray,
+    trace: np.ndarray,
     centers: np.ndarray,
     latency_from: np.ndarray | None = None,
     end_ms: float = PEAK_MS[1],
 ) -> np.ndarray:
-    """Return the mean over `PEAK_HALF_MS` around the peak bin, along the last axis.
+    """Return the mean from -`PEAK_HALF_MS` to +`PEAK_HALF_MS` around the peak.
 
-    The peak bin is the largest bin of `latency_from` (default: `binned`) with
-    its center from `PEAK_MS[0]` to `end_ms` (default `PEAK_MS[1]`); the mean
-    is over the bins with centers within `PEAK_HALF_MS` of it, clipped to the
-    trace and to `end_ms`. Give the observed trace as `latency_from` to
-    measure a model trace in the same window.
+    The trace (last axis: time, never smoothed) has equal bins of at most
+    `PSTH_BIN_MS` with these `centers`. The peak is the center of the largest
+    `PSTH_BIN_MS` bin of `latency_from` (default: `trace`), from `PEAK_MS[0]` to
+    `end_ms` (default `PEAK_MS[1]`). Each bin counts with the part of it that is
+    in the window, so the window is `2 * PEAK_HALF_MS` wide for each bin size:
+    20 bins of 1 ms, or the peak bin and one half of each neighbor for 10 ms
+    bins (the spikes of a bin count as equally spread; give 1 ms bins when you
+    have them). The window is clipped to the trace and to `end_ms`. Give the
+    observed trace as `latency_from` to measure a model trace in the same
+    window, or one half of the trials to measure the other half without the
+    bias of a peak picked on the same trials.
     """
-    source = binned if latency_from is None else latency_from
-    # The tolerance (here and below) handles centers such as 1000 * 0.035 =
-    # 34.999...; without it the window lost 1-2 of its 5 bins in
-    # `exit_flash_pairs.py` (until 2026-11-13).
+    source = trace if latency_from is None else latency_from
+    step = centers[1] - centers[0]
+    k = round(PSTH_BIN_MS / step)
+    assert k >= 1 and abs(k * step - PSTH_BIN_MS) < 1e-6, "bins of 10 ms or less"
+    # The tolerance handles centers such as 1000 * 0.035 = 34.999...
     before_end = centers < end_ms - 1e-6
-    window = (centers >= PEAK_MS[0] - 1e-6) & before_end
-    at = centers[window][np.argmax(source[..., window], axis=-1)]
-    near = (
-        np.abs(centers - np.expand_dims(at, -1)) <= PEAK_HALF_MS + 1e-6
-    ) & before_end
-    return (binned * near).sum(-1) / near.sum(-1)
+    search = np.flatnonzero((centers >= PEAK_MS[0] - 1e-6) & before_end)
+    search = search[: len(search) // k * k]
+    bins = source[..., search].reshape(*source.shape[:-1], -1, k).mean(-1)
+    at = centers[search].reshape(-1, k).mean(-1)[bins.argmax(-1)]
+    away = np.abs(centers - np.expand_dims(at, -1))
+    weight = np.clip((PEAK_HALF_MS - away) / step + 0.5, 0, 1) * before_end
+    return (trace * weight).sum(-1) / weight.sum(-1)
 
 
 def window_peaks(
