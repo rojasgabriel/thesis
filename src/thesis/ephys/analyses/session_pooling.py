@@ -81,6 +81,7 @@ from scipy.stats import spearmanr
 
 from thesis.behavior.trials import RECORDED
 from thesis.ephys.analyses.glm.peaks import evoked_time, window_peak
+from thesis.plotting import crossed_factor
 
 OUT_DIR = Path("results/session_pooling")
 MATCH_DIR = Path("results/unit_match")
@@ -377,20 +378,13 @@ def precision(mouse: str, matches: Path, out: Path, draws: int) -> list[dict]:
 
 
 def add_corrected(table: pd.DataFrame) -> pd.DataFrame:
-    """Add the rows "corrected", the interval to report.
+    """Add the rows "corrected", the interval to report (`plotting.crossed_factor`).
 
-    Resampling trials and units together ("both") counts the noise of each unit in
-    each trial 3 times (Owen 2007, "The pigeonhole bootstrap", Ann. Appl. Stat. 1,
-    386-411, corollary 1), trials only or units only counts it once. With a, b and c
-    the variance from trials, units and unit x trial: trials only = a + c, units
-    only = b + c, both = a + b + 3c, true = a + b + c. Widths stand for SDs, and the
-    ends of the interval move toward the value by the same factor.
+    The ends of the "both" interval move toward the value by that factor.
     """
     key = ["mouse", "scenario", "measure"]
-    var = table.pivot(index=key, columns="resampled", values="width") ** 2
-    one = var.trials + var.units
-    c = (var.both - one).clip(lower=0).clip(upper=var[["trials", "units"]].min(axis=1))
-    factor = np.sqrt((one - c) / var.both).clip(upper=1).rename("factor")
+    width = table.pivot(index=key, columns="resampled", values="width")
+    factor = crossed_factor(width.trials, width.units, width.both).rename("factor")
     rows = table[table.resampled == "both"].join(factor, on=key)
     f = rows.pop("factor")
     for end in ("lo", "hi"):
