@@ -120,7 +120,8 @@ def unit_predictions(data_root, name, path=None):
             scaled, _, _ = dmat.training_zscore(history, part["fit"])
             design = dmat._design_with_history(common, scaled, columns, part["test"])
             pred = fit.inverse_link(
-                fold["intercept"] + design @ np.asarray(fold["coefficients"])
+                fold["intercept"] + design @ np.asarray(fold["coefficients"]),
+                fold.get("softplus_scale", 1.0),
             )
             if not np.isfinite(pred).all() or (pred <= 0).any():
                 raise ValueError(f"{name}/{unit_id}: invalid expected counts")

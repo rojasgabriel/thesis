@@ -7,6 +7,14 @@ the center exit also scales the flash response; with softplus the terms add
 when the drive is high. Does the larger flash response after the exit in the
 model depend on this choice?
 
+Limit (2026-12-18): this comparison cannot answer the question. The softplus
+gives the expected spikes in a 1-ms bin, and it is almost linear only at about
+1 spike per bin (1000 spikes/s) or more. At the firing rates of these units
+(largest value of the mean model trace: median 9, at most 129 spikes/s) it
+differs from the exponential by 0.5 % (median) to 6 % (largest) in its local
+gain. A test of additive terms needs a softplus scaled to the firing rate of
+each unit.
+
 Comparison: the model (`models.MODELS`, default M5) fit twice to the same
 units with the same design, penalty grid, splits and folds (`fit.py`): once
 with the exponential link (`all_fit_me/`), once with softplus
@@ -18,9 +26,15 @@ with the exponential link (`all_fit_me/`), once with softplus
 - Panel b: the flash response after the exit minus the response in the port,
   for each unit: observed, the held-out prediction of the exponential model and
   of the softplus model. Measure, flashes and periods: those of
-  `exit_flash_gain.py` (firing rate ÷ unit mean; response = window peak minus
-  the -40 to 0 ms pre-flash firing rate of the same flashes; the first flash of
-  a trial is not used).
+  `exit_flash_gain.py` (firing rate ÷ unit mean; response = split-half window
+  peak, searched from 0 to 120 ms, minus the baseline; the first flash of a
+  trial is not used). Each model has two values: in the window of the observed
+  peak, and at its own peak ("own peak" in the JSON). Baseline: the shared
+  pre-stimulus baseline (Gabriel, 2026-12-17), the -40 to 0 ms before the
+  first flash of the trial, the same value for both periods (for a model, the
+  same window of its prediction). It cancels in the post-exit minus in-port
+  difference, which is then the difference of the window peaks. The 40 ms
+  before each flash is in the JSON as a check.
 - Panel c: the same difference for each link's counterfactual prediction in
   which every flash after the exit gets the in-port flash kernel of its fold
   (`exit_flash_gain.py`). What stays comes from the other terms through the
@@ -116,16 +130,23 @@ def responses(model: str) -> tuple[list[str], dict]:
         raise ValueError("The two links keep different units; pair them by id.")
     m = {link: measures(d, GROUP) for link, d in data.items()}
 
-    def change(link, source):
-        return [r[:, 1, source] - r[:, 0, source] for r in m[link]["response"]]
+    def change(link, source, key="response"):
+        return [v[:, 1, source] - v[:, 0, source] for v in m[link][key]]
 
-    series = {
-        "observed": change("exp", 0),
-        "model, exp": change("exp", 1),
-        "model, softplus": change("softplus", 1),
-        "in-port flash kernel, exp": change("exp", 2),
-        "in-port flash kernel, softplus": change("softplus", 2),
+    sources = {
+        "observed": ("exp", 0),
+        "model, exp": ("exp", 1),
+        "model, softplus": ("softplus", 1),
+        "in-port flash kernel, exp": ("exp", 2),
+        "in-port flash kernel, softplus": ("softplus", 2),
     }
+    series = {name: change(*at) for name, at in sources.items()}
+    for label, key in (
+        ("own peak", "response_own"),
+        ("check: 40 ms before each flash", "response_check"),
+    ):
+        for name, at in sources.items():
+            series[f"{name} ({label})"] = change(*at, key)
     observed_softplus = change("softplus", 0)
     if not all(
         np.allclose(a, b) for a, b in zip(series["observed"], observed_softplus)
@@ -176,7 +197,7 @@ def report(model: str, scores: dict, subjects, series) -> dict:
 def plot(scores: dict, subjects, series):
     with plt.rc_context(FIGURE_STYLE):
         figure, (scatter, strip, counter) = plt.subplots(
-            1, 3, figsize=(10, 3.4), width_ratios=(1.1, 1, 0.75), layout="constrained"
+            1, 3, figsize=(11.5, 3.6), width_ratios=(1, 1.5, 0.7), layout="constrained"
         )
         # a: held-out bits/spike of each unit, both links.
         keys = sorted(set(scores["exp"]) & set(scores["softplus"]))
@@ -220,13 +241,21 @@ def plot(scores: dict, subjects, series):
             fontsize=7,
         )
         # b: the post-exit increase of the flash response, observed and both models.
-        columns = ("observed", "model, exp", "model, softplus")
+        columns = (
+            "observed",
+            "model, exp",
+            "model, exp (own peak)",
+            "model, softplus",
+            "model, softplus (own peak)",
+        )
         for i, name in enumerate(columns):
             unit_strip(
                 strip, i, series[name], OBSERVED_COLOR if i == 0 else MODEL_COLOR
             )
         strip.set_xticks(
-            range(3), ["observed", "model\nexponential", "model\nsoftplus"]
+            range(5),
+            ["observed", "exp,\nobserved\npeak time", "exp,\nown\npeak"]
+            + ["softplus,\nobserved\npeak time", "softplus,\nown\npeak"],
         )
         strip.set_ylabel("flash response, post-exit − in-port\n(firing rate ÷ mean)")
         # c: the same with the in-port flash kernel after the exit.

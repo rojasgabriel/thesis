@@ -39,16 +39,26 @@ placed at each flash.
 - Measure: firing rate ÷ the mean firing rate of the unit over its scored
   bins, in 10-ms bins. Pre-flash firing rate = the mean from -40 to 0 ms.
   Peak = `peaks.window_peak` (mean from -10 to +10 ms around the center of the
-  largest bin from 30 to 120 ms; until 2026-12-17 ±20 ms), in the window of the
-  observed peak for every source, so a model peak at another time reads low.
-  Response = peak minus the pre-flash firing rate of the same flashes. No
-  baseline is subtracted from the drawn traces, so the pre-flash shift stays
-  visible.
+  largest bin from 0 to 120 ms; until 2026-12-17 ±20 ms, from 30 ms). Split
+  halves: the window comes from one half of the trials (odd or even) and the
+  value from the other half, averaged over the two directions, so the noise of
+  one unit does not make its peak read high. Each model has two values: in the
+  window of the observed peak (low if the model peaks at another time), and at
+  its own peak. If only the first is low, the model misses the time of the
+  peak, not its size.
+- Baseline: the shared pre-stimulus baseline (Gabriel, 2026-12-17), the mean
+  from -40 to 0 ms before the first flash of the trial over all scored trials,
+  the same value for both periods (for a model, the same window of its
+  prediction). Response = peak minus this baseline; it cancels in post-exit
+  minus in-port. The pre-flash firing rate of the same flashes as the baseline
+  is in the JSON as a check ("check: 40 ms before each flash"). No baseline is
+  subtracted from the drawn traces, so the pre-flash shift stays visible.
 - Kernels: those of the final refit of each unit (`results.fitted_kernels`),
   in Δ log firing rate; exp(kernel) is the factor on the firing rate.
 - Kernel peak (panel e): `peaks.window_peak` of each unit's kernel, in-port
   against post-exit; error bars: SD of the same peak over the fold fits, on
-  both axes. The dashed line is the diagonal (the same peak).
+  both axes. No split halves here (the fold fits share trials), so the peak of
+  a noisy kernel reads high. The dashed line is the diagonal (the same peak).
 - Statistics: pooled median of the paired unit differences (after exit minus
   in port) with the hierarchical-bootstrap 95% interval (mice, then units;
   `plotting.hierarchical_interval`).
@@ -142,6 +152,22 @@ def check_swap(raw_exit, weights, kernel, flash_s, alignments, centers) -> float
     return float(np.abs(got - expected).max() / np.abs(kernel).max())
 
 
+def binned_mean(sources, rows) -> np.ndarray:
+    """Return the mean of each source over the flashes `rows`, in 10-ms bins."""
+    return np.stack([v[rows].mean(0).reshape(-1, 10).mean(-1) for v in sources])
+
+
+def split_peak(halves: np.ndarray, source: int | None = None) -> np.ndarray:
+    """Return the window peak, the window from one half of the trials and the
+    value from the other, averaged over the two directions.
+
+    `halves`: units x period x half x source x bins. The window comes from
+    `source` for every source, or from each source itself (None).
+    """
+    pick = halves if source is None else halves[..., source : source + 1, :]
+    return window_peak(halves, CENTERS_MS, latency_from=pick[:, :, ::-1]).mean(2)
+
+
 def session(model: str, name: str) -> dict:
     """Return the flash traces and kernels of each unit of one session."""
     root = OUT / model / name
@@ -185,6 +211,8 @@ def session(model: str, name: str) -> dict:
         int(r["unit_id"]): r
         for r in fit.load_unit_records(checkpoints, "unit_*_final.json")
     }
+    prestim = (centers >= -0.04 - 1e-9) & (centers < -1e-9)
+    assert prestim.sum() == 40, "the 40 ms before the first flash"
     ones = np.ones(dmat.HISTORY_COLUMNS)  # the history kernel is not used
     excited = set(load_excited_units()[name])
     suppressed = set(load_suppressed_units().get(name, []))
@@ -200,21 +228,26 @@ def session(model: str, name: str) -> dict:
         uid = unit["unit_id"]
         y, mu = unit["y"].ravel(), unit["mu"].ravel()
         scored = unit["scored"].ravel()
-        swap = np.zeros(len(y))
+        swap, scale = np.zeros(len(y)), np.ones(len(y))
         eligible = [part for part in parts if y[part["test"]].sum() > 0]
         for part, fold in zip(eligible, folds[uid], strict=True):
             test, coef = part["test"], np.asarray(fold["coefficients"])
+            scale[test] = fold.get("softplus_scale", 1.0)
             swap[test] = raw_post[test] @ (coef[in_port] * rescale - coef[post])
         scale_y = y[scored].mean()
         # exp link: mu * exp(swap); the same on the scale of any link.
-        rates = (y, mu, fit.inverse_link(fit.link(mu) + swap))
+        rates = (y, mu, fit.inverse_link(fit.link(mu, scale) + swap, scale))
         sources = [v / scale_y for v in rates]
         kernels = fitted_kernels(final[uid], metadata, ones)
+        before = scored.reshape(-1, n_bins)[:, prestim].all(1)
         values = {
             "id": uid,
             "excited": uid in excited,
             "suppressed": uid in suppressed,
             "mean_rate_hz": scale_y / dmat.BINWIDTH_S,
+            "prestim": np.array(
+                [v.reshape(-1, n_bins)[before][:, prestim].mean() for v in sources]
+            ),
             "kernel": {p: kernels[TERMS[p]][1] for p in PERIODS},
             "kernel_ms": kernels[TERMS["in-port"]][0],
             "kernel_folds": {  # the kernel of each cross-validation fold fit
@@ -234,10 +267,17 @@ def session(model: str, name: str) -> dict:
         for period, rows in windows.items():
             rows = rows[scored[rows].all(1)]
             values["flashes", period] = len(rows)
-            values["trace", period] = (
-                np.stack([v[rows].mean(0).reshape(-1, 10).mean(-1) for v in sources])
-                if len(rows) >= MIN_FLASHES
-                else np.full((len(sources), len(CENTERS_MS)), np.nan)
+            if len(rows) < MIN_FLASHES:
+                values["trace", period] = np.full(
+                    (len(sources), len(CENTERS_MS)), np.nan
+                )
+                continue
+            values["trace", period] = binned_mean(sources, rows)
+            odd = rows[:, 0] // n_bins % 2 == 1  # the halves are trials, not flashes
+            if min(odd.sum(), (~odd).sum()) == 0:
+                raise ValueError(f"{name} unit {uid}: no {period} flash in one half.")
+            values["halves", period] = np.stack(
+                [binned_mean(sources, rows[half]) for half in (~odd, odd)]
             )
         if error is None:  # one unit of the session
             coef = np.asarray(final[uid]["coefficients"])
@@ -271,14 +311,25 @@ def session(model: str, name: str) -> dict:
 def measures(data, group: str) -> dict:
     """Return the values of the units of one group, one array for each mouse.
 
-    "trace": units x period x source x bins; "pre" and "response": units x
-    period x source; "kernel": units x period x lags; "kernel_peak" and
+    "trace": units x period x source x bins; "pre" (40 ms before each flash),
+    "response" (window of the observed peak), "response_own" (window of the own
+    peak of each source) and "response_check" ("response" from "pre", not from
+    the pre-stimulus baseline): units x period x source; "kernel": units x period x lags; "kernel_peak" and
     "kernel_peak_sd" (over the fold fits): units x period.
     """
     rule = GROUPS[group][1]
     out = {
         k: []
-        for k in ("trace", "pre", "response", "kernel", "kernel_peak", "kernel_peak_sd")
+        for k in (
+            "trace",
+            "pre",
+            "response",
+            "response_own",
+            "response_check",
+            "kernel",
+            "kernel_peak",
+            "kernel_peak_sd",
+        )
     }
     for d in data:
         units = [
@@ -288,10 +339,14 @@ def measures(data, group: str) -> dict:
         ]
         trace = np.stack([[u["trace", p] for p in PERIODS] for u in units])
         pre = trace[..., BASELINE].mean(-1)
-        peak = window_peak(trace, CENTERS_MS, latency_from=trace[:, :, :1])
+        halves = np.stack([[u["halves", p] for p in PERIODS] for u in units])
+        prestim = np.stack([u["prestim"] for u in units])[:, None]
+        peak = split_peak(halves, source=0)
         out["trace"].append(trace)
         out["pre"].append(pre)
-        out["response"].append(peak - pre)
+        out["response"].append(peak - prestim)
+        out["response_own"].append(split_peak(halves) - prestim)
+        out["response_check"].append(peak - pre)
         kernel = np.stack([[u["kernel"][p] for p in PERIODS] for u in units])
         folds = np.stack([[u["kernel_folds"][p] for p in PERIODS] for u in units])
         lags = units[0]["kernel_ms"]
@@ -307,8 +362,9 @@ def report(model: str, data) -> dict:
     stats = {
         "model": model,
         "min_mean_rate_hz_of_all": MIN_RATE_HZ,
-        "measure": "firing rate ÷ unit mean firing rate; response = window peak "
-        "minus the pre-flash firing rate (-40 to 0 ms) of the same flashes",
+        "measure": "firing rate ÷ unit mean firing rate; response = split-half "
+        "window peak (0 to 120 ms, window of the observed peak) minus the "
+        "pre-stimulus baseline (-40 to 0 ms before the first flash)",
         "swap_check_relative_error": {d["subject"]: d["check"] for d in data},
         "periods": {},
     }
@@ -339,8 +395,12 @@ def report(model: str, data) -> dict:
                 f"{s} {len(v)}" for s, v in zip(m["subjects"], m["pre"], strict=True)
             )
         }
-        for key in ("pre", "response"):
-            name = "pre_flash" if key == "pre" else "response"
+        for key, name in (
+            ("pre", "pre_flash"),
+            ("response", "response"),
+            ("response_own", "response at the own peak"),
+            ("response_check", "response (check: 40 ms before each flash)"),
+        ):
             values = np.concatenate(m[key])
             for i, source in enumerate(SOURCES):
                 entry[f"{name}, {source}"] = {
@@ -425,7 +485,7 @@ def plot(data, group: str):
         top, bottom = figure.subfigures(2, 1)
         rate_port, rate_exit = top.subplots(1, 2, sharex=True)
         strip_axis, kernel_axis, peak_axis = bottom.subplots(
-            1, 3, width_ratios=(0.6, 1.1, 1)
+            1, 3, width_ratios=(0.8, 1.1, 1)
         )
         axes = [rate_port, rate_exit, strip_axis, kernel_axis, peak_axis]
         # a, b: the flash-aligned firing rate of each period.
@@ -494,20 +554,20 @@ def plot(data, group: str):
         peak_axis.set_title("flash kernel peak", fontsize=8)
         # c: the change of the response of each unit.
         edge = 0
-        shown = (0, 1)
-        for i in shown:
+        shown = (("response", 0), ("response", 1), ("response_own", 1))
+        for i, (key, source) in enumerate(shown):
             _, n = strip(
                 strip_axis,
                 i,
-                [v[:, 1, i] - v[:, 0, i] for v in m["response"]],
-                SOURCE_COLORS[i],
+                [v[:, 1, source] - v[:, 0, source] for v in m[key]],
+                SOURCE_COLORS[source],
             )
             edge += n
         strip_axis.axhline(0, color=REFERENCE_COLOR, lw=0.8, ls="--", zorder=0)
         strip_axis.set(ylim=STRIP_LIMITS, xlim=(-0.6, len(shown) - 0.4))
         strip_axis.set_xticks(
             range(len(shown)),
-            ["observed", "model"],
+            ["observed", "model,\nobserved\npeak time", "model,\nown\npeak"],
             fontsize=7,
         )
         strip_axis.set_ylabel("flash response (÷ mean)\npost-exit − in-port")
@@ -515,7 +575,7 @@ def plot(data, group: str):
         if edge:
             strip_axis.text(
                 0,
-                -0.2,
+                -0.3,
                 f"open circles: {edge} values past the axis,\nkept in the statistics",
                 transform=strip_axis.transAxes,
                 ha="left",
