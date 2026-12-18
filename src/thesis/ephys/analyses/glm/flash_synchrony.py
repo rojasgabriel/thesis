@@ -22,8 +22,10 @@ response window instead, so an offset after the flash cannot count as a
 response; it makes every width look shorter. Synchrony counts spike pairs and
 has no baseline. Sampling unit: the mouse; the figure shows the mean
 and the SEM between mice. The printed intervals of one mouse resample its trials
-and its units (1000 draws); for synchrony, a jackknife over trials with a normal
-approximation.
+and its units together (1000 draws), corrected because this counts the noise of
+each unit in each trial 3 times (`plotting.crossed_factor`; width_both is the
+width before the correction). For synchrony, a jackknife over trials with a
+normal approximation.
 
 No measure uses smoothed data. Size, width and alignment use spike counts in 5 ms
 bins, because products of 1 ms bins are noisy; "1 ms bins" and "10 ms bins" show
@@ -51,7 +53,7 @@ from scipy.stats import t
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm.flash_exit_matched import figure, mouse_means
 from thesis.ephys.analyses.glm.peaks import prestim_rate
-from thesis.plotting import PERIOD_COLORS, SLIDE_STYLE
+from thesis.plotting import PERIOD_COLORS, SLIDE_STYLE, crossed_factor
 
 LAGS = 40  # at most this many time shifts (bins)
 DRAWS = 1000
@@ -174,7 +176,8 @@ def run(root):
             v = np.ones((DRAWS + 1, len(spikes)))
             v[1:] = rng.multinomial(len(spikes), v[0] / len(spikes), DRAWS)
             draws = DRAWS if label == "main" else 0
-            values = np.full((2, draws + 1, len(METRICS)), np.nan)
+            # resampled: trials and units, trials only, units only
+            values = np.full((3, 2, draws + 1, len(METRICS)), np.nan)
             own_power = []
             for j in (0, 1):
                 keep = (all_rows if label == "all gaps" else rows_of)[j]
@@ -191,15 +194,20 @@ def run(root):
                 w = np.ones((draws + 1, n))
                 w[1:] = rng.multinomial(n, np.ones(n) / n, draws)
                 for b in range(draws + 1):
-                    units, own, between = shape(x, flashes, w[b], v[b], own_trial)
-                    values[j, b, :3] = [
-                        np.sqrt(max(own[0], 0)),
-                        half_width(own) * bin_ms,
-                        between[0] / own[0] if own[0] > 0 else np.nan,
-                    ]
-                    if b == 0:
-                        own_power.append(units[:, 0])
-                values[j, 0, 3] = synchrony(y, ids)
+                    for m, (wb, vb) in enumerate(
+                        [(w[b], v[b]), (w[b], v[0]), (w[0], v[b])]
+                    ):
+                        units, own, between = shape(x, flashes, wb, vb, own_trial)
+                        values[m, j, b, :3] = [
+                            np.sqrt(max(own[0], 0)),
+                            half_width(own) * bin_ms,
+                            between[0] / own[0] if own[0] > 0 else np.nan,
+                        ]
+                        if b == 0:  # the observed value, the same in all three
+                            values[:, j, 0] = values[0, j, 0]
+                            own_power.append(units[:, 0])
+                            break
+                values[:, j, 0, 3] = synchrony(y, ids)
                 # `synchrony` takes no trial weights, so leave out one trial at a time.
                 if label == "main":
                     names = np.unique(ids)
@@ -207,26 +215,29 @@ def run(root):
                         [synchrony(y[:, ids != i], ids[ids != i]) for i in names]
                     )
                     error = np.sqrt((n - 1) * jack.var())
-                    values[j, 1:, 3] = values[j, 0, 3] + error * rng.standard_normal(
-                        draws
-                    )
-            delta = values[1] - values[0]
+                    values[0, j, 1:, 3] = values[
+                        0, j, 0, 3
+                    ] + error * rng.standard_normal(draws)
+            delta = values[:, 1] - values[:, 0]
             for k, metric in enumerate(METRICS):
-                lo, hi = (
-                    np.nanpercentile(delta[1:, k], [2.5, 97.5])
-                    if draws
-                    else [np.nan] * 2
-                )
-                valid = np.isfinite(delta[1:, k]).sum()
+                value, interval, width = delta[0, 0, k], np.full(2, np.nan), np.nan
+                if draws:
+                    interval = np.nanpercentile(delta[0, 1:, k], [2.5, 97.5])
+                    width = np.ptp(interval)
+                    if metric != "synchrony":
+                        one = np.nanpercentile(delta[1:, 1:, k], [2.5, 97.5], axis=1)
+                        factor = crossed_factor(*np.ptp(one, axis=0), width)
+                        interval = value + factor * (interval - value)
+                valid = np.isfinite(delta[0, 1:, k]).sum()
                 rows.append(
                     [
                         mouse,
                         label,
                         metric,
-                        *values[:, 0, k],
-                        delta[0, k],
-                        lo,
-                        hi,
+                        *values[0, :, 0, k],
+                        value,
+                        *interval,
+                        width,
                         valid,
                     ]
                 )
@@ -235,7 +246,7 @@ def run(root):
                     unit_rows.append([mouse, i, a, b])
     df = pd.DataFrame(
         rows,
-        columns="mouse analysis metric in_port post_exit difference lo hi valid_draws".split(),
+        columns="mouse analysis metric in_port post_exit difference lo hi width_both valid_draws".split(),
     )
     units = pd.DataFrame(unit_rows, columns=["mouse", "index", "in_port", "post_exit"])
     df.to_csv(root / "synchrony.csv", index=False)
@@ -319,6 +330,8 @@ def demo():
 
 if __name__ == "__main__":
     demo()
+    # Unit x trial noise only: each simple bootstrap has variance 1, both 3, true 1.
+    assert np.isclose(crossed_factor(1, 1, 3**0.5), 3**-0.5)
     root = Path(sys.argv[1])
     df, units = run(root)
     report(df, units)
