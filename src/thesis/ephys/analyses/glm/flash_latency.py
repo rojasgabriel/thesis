@@ -19,7 +19,7 @@ Baseline: the first flash uses its own -40 to 0 ms, which is the shared
 pre-stimulus window. It has no matched empty slot.
 
 Sessions: the main session of each mouse (`SESSIONS`, 4 mice). Units: all stable
-units of both signs, >=2 spikes/s, equal weight, ÷ mean rate.
+units of both signs, >=2 spikes/s, equal weight, ÷ mean firing rate.
 Exclusions: trials that `flash_context.trial_data` leaves out (not completed,
 overlapping, not visual); first flashes <=120 ms before the exit; flashes with a
 gap <160 ms before them (not for the first flash); exit steps without a matched
@@ -62,13 +62,16 @@ the view of the LED panel cannot be tested.
 Run on Hodgkin: `--extract DIR` writes `DIR/sessions/*.npz` (later flashes and
 empty slots, the same files as for `flash_unit_timing`; a file that exists is
 kept) and `DIR/first/*.npz` (first flashes) and prints the structure of the flash
-line. `DIR` alone runs the analysis and writes `flash_latency.svg`. `--demo` is
-the self-check.
+line. `DIR` alone runs the analysis and writes `flash_latency.svg` (traces and
+times) and `flash_latency_exit.svg` (time from the exit and units with early
+spikes), each the size of one slide. `--plot DIR` draws them again from the
+saved result. `--demo` is the self-check.
 
 Sampling unit: the mouse; mean ± SEM between mice. The noise inside a mouse
 resamples trials (`DRAWS`).
 """
 
+import pickle
 import sys
 from multiprocessing import Pool
 from pathlib import Path
@@ -85,7 +88,9 @@ from thesis.plotting import (
     PERIOD_COLORS,
     REFERENCE_COLOR,
     SLIDE_STYLE,
+    label_panels,
     mouse_marker,
+    mouse_points,
 )
 
 DRAWS = 1000
@@ -126,7 +131,7 @@ def step_weights(events, copies, low, high, isolated, least_gap=4):
 
 
 def window(y, low, high):
-    """Return the summed evoked spikes (÷ mean rate) from low to high ms."""
+    """Return the summed evoked spikes (÷ mean firing rate) from low to high ms."""
     return y[..., 40 + low : 40 + high].sum(-1) / 1000
 
 
@@ -519,75 +524,89 @@ def report(name, result):
         print(f"  {low} to {high}: early {mean_sem(s[:, 1])}, 25% {mean_sem(s[:, 3])}")
 
 
+def legend(ax, texts, x, y):
+    """Write one colored label under the other, right-aligned."""
+    for i, (text, color) in enumerate(texts):
+        ax.text(x, y - 0.085 * i, text, color=color, ha="right", va="top",
+                transform=ax.transAxes)  # fmt: skip
+
+
+def mouse_key(fig, mice, left):
+    """Write the marker of each mouse in one row above the panels."""
+    for j, mouse in enumerate(mice):
+        x = left + 0.095 * j
+        fig.add_artist(
+            plt.Line2D(
+                [x],
+                [0.965],
+                marker=mouse_marker(mouse),
+                color="white",
+                mec="0.3",
+                ms=6,
+                ls="none",
+            )  # fmt: skip
+        )
+        fig.text(x + 0.008, 0.965, mouse, va="center", fontsize=12)
+
+
 def plot(result, out):
+    """Draw two figures: the latency of the three sets, and the exit and the units."""
     orange, green = PERIOD_COLORS.values()
     colors = [OBSERVED_COLOR, orange, green]
-    names = ["first flash", "later in-port", "post-exit"]
-    with plt.rc_context(SLIDE_STYLE):
-        fig, axes = plt.subplots(2, 2, figsize=(13, 8.6))
-        fig.subplots_adjust(hspace=0.5, wspace=0.3, left=0.09, right=0.98, top=0.94)
-        (a, b), (c, d) = axes
+    names = list(zip(["first flash", "later in-port", "post-exit"], colors))
+    mice = [r["mouse"] for r in result]
 
-        def line(ax, values, color, ls="-"):
-            # 2 ms bins for display, not smoothed
-            v = np.array(values).reshape(len(values), -1, 2).mean(-1)
-            x = np.arange(-40, 120, 2) + 1
-            m, e = np.nanmean(v, 0), np.nanstd(v, 0, ddof=1) / len(v) ** 0.5
-            ax.fill_between(x, m - e, m + e, color=color, alpha=0.2, lw=0)
-            ax.plot(x, m, color=color, lw=2, ls=ls)
+    def line(ax, values, color):
+        # 2 ms bins for display, not smoothed
+        v = np.array(values).reshape(len(values), -1, 2).mean(-1)
+        x = np.arange(-40, 120, 2) + 1
+        shown = (x > -10) & (x < 60)
+        x, v = x[shown], v[:, shown]
+        m, e = v.mean(0), v.std(0, ddof=1) / len(v) ** 0.5
+        ax.fill_between(x, m - e, m + e, color=color, alpha=0.2, lw=0)
+        ax.plot(x, m, color=color, lw=2.2)
 
-        for ax in (a, d):
-            ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-            ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
-            ax.set(xlim=(-10, 60), xlabel="time from flash (ms)")
+    def trace_panel(ax, key, title):
+        ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
+        ax.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
         for i, color in enumerate(colors):
-            line(a, [r["responsive"][i] for r in result], color)
-            line(d, [r["halves"][i] for r in result], color)
-            a.text(0.98, 0.98 - 0.09 * i, names[i], color=color, ha="right", va="top",
-                   transform=a.transAxes)  # fmt: skip
-        a.set_ylabel("response, responsive units\n(÷ mean rate)")
-        d.set_ylabel("response, units with early\npost-exit spikes (÷ mean rate)")
+            line(ax, [r[key][i] for r in result], color)
+        ax.set(xlim=(-10, 60), xlabel="time from flash (ms)", title=title)
+        ax.set_ylabel("flash response\n(÷ mean firing rate)")
 
-        for k, label in enumerate(["onset", "10%", "25%"]):
-            for i, color in enumerate(colors):
-                v = np.array([r["held"][k][i] for r in result])
-                at = k + (i - 1) * 0.24
-                for r, value in zip(result, v):
-                    b.plot(at - 0.05, value, mouse_marker(r["mouse"]), color=color,
-                           alpha=0.4, ms=6, mew=0)  # fmt: skip
-                v = v[np.isfinite(v)]
-                b.errorbar(at + 0.05, v.mean(), v.std(ddof=1) / len(v) ** 0.5,
-                           fmt="_", color=color, ms=12, mew=2.5, lw=2)  # fmt: skip
-        b.set_xticks(range(3), ["onset", "10% of\nspikes", "25% of\nspikes"])
-        b.set(ylim=(0, None), ylabel="time from flash (ms)")
+    def save(fig, axes, name, left):
+        mouse_key(fig, mice, left)
+        label_panels(axes, x=-0.17, y=1.04, size=17)
+        fig.savefig(out / f"{name}.png", dpi=1600 / 12)
+        fig.savefig(out / f"{name}.svg")
+        plt.close(fig)
 
-        mid = np.array([(p + q) / 2 for p, q in zip(EDGES[:-1], EDGES[1:])])
-        s = np.array([r["steps"][:, 1] for r in result])
-        for i, m in enumerate(mid):
-            color = green if m > 0 else orange
-            for r, value in zip(result, s[:, i]):
-                c.plot(m - 4, value, mouse_marker(r["mouse"]), color=color, alpha=0.4,
-                       ms=6, mew=0)  # fmt: skip
-            v = s[np.isfinite(s[:, i]), i]
-            if len(v) > 1:
-                c.errorbar(m + 4, v.mean(), v.std(ddof=1) / len(v) ** 0.5, fmt="_",
-                           color=color, ms=12, mew=2.5, lw=2)  # fmt: skip
+    box = dict(left=0.09, right=0.985, top=0.85, bottom=0.14, wspace=0.28)
+    with plt.rc_context(SLIDE_STYLE):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(12, 5.25), gridspec_kw=box)
+        trace_panel(a, "responsive", "responsive units")
+        legend(a, names, 0.99, 0.98)
+        held = np.array([r["held"] for r in result])  # mouse x measure x set
+        for i, color in enumerate(colors):
+            mouse_points(b, np.arange(3) + (i - 1) * 0.22, held[..., i], mice, color)
+        b.set_xticks(
+            range(3), ["onset", "10% of\nevoked spikes", "25% of\nevoked spikes"]
+        )
+        b.set(ylim=(0, None), ylabel="time from flash (ms)", title="responsive units")
+        save(fig, (a, b), "flash_latency", 0.62)
+
+        fig, (c, d) = plt.subplots(1, 2, figsize=(12, 5.25), gridspec_kw=box)
+        middle = np.add(EDGES[:-1], EDGES[1:]) / 2
+        early = np.array([r["steps"][:, 1] for r in result]) * 1000
+        for use, color in ((middle < 0, orange), (middle > 0, green)):
+            mouse_points(c, middle[use], early[:, use], mice, color)
         c.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
         c.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
-        c.set(xlabel="flash time from center exit (ms)",
-              ylabel="evoked spikes, 15 to 30 ms\n(÷ mean rate)")  # fmt: skip
-        for j, r in enumerate(result):
-            x = 0.0 + 0.27 * j
-            b.plot(x, 1.06, mouse_marker(r["mouse"]), color="0.4", ms=6, clip_on=False,
-                   transform=b.transAxes)  # fmt: skip
-            b.text(x + 0.02, 1.06, r["mouse"], va="center", transform=b.transAxes,
-                   color="0.3", fontsize="small")  # fmt: skip
-        for letter, ax in zip("abcd", axes.flat):
-            ax.annotate(letter, (0, 1), (-62, 12), xycoords="axes fraction",
-                        textcoords="offset points", weight="bold", fontsize=17)  # fmt: skip
-        for end in (".svg", ".png"):
-            fig.savefig(out / f"flash_latency{end}", bbox_inches="tight", dpi=130)
-        plt.close(fig)
+        c.set(xlabel="flash time from center exit (ms)", title="all units")
+        c.set_ylabel("evoked spikes, 15 to 30 ms\n(÷ mean firing rate, x 1000)")
+        trace_panel(d, "halves", "units with early post-exit spikes")
+        legend(d, names, 0.99, 0.98)
+        save(fig, (c, d), "flash_latency_exit", 0.12)
 
 
 def demo():
@@ -609,6 +628,7 @@ def main(root):
             result = pool.map(session_job, [(root, n, isolated) for n in names])
             report(label, result)
             if not isolated:
+                (root / "flash_latency.pkl").write_bytes(pickle.dumps(result))
                 plot(result, root)
 
 
@@ -617,5 +637,8 @@ if __name__ == "__main__":
         demo()
     elif sys.argv[1] == "--extract":
         extract(Path(sys.argv[2]))
+    elif sys.argv[1] == "--plot":
+        folder = Path(sys.argv[2])
+        plot(pickle.loads((folder / "flash_latency.pkl").read_bytes()), folder)
     else:
         main(Path(sys.argv[1]))
