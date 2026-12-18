@@ -38,10 +38,12 @@ placed at each flash.
   (`peaks.load_suppressed_units`).
 - Measure: firing rate ÷ the mean firing rate of the unit over its scored
   bins, in 10-ms bins. Pre-flash firing rate = the mean from -40 to 0 ms.
-  Peak = `peaks.window_peak` (mean within ±20 ms of the largest bin from 30
-  to 120 ms), in the window of the observed peak for every source. Response =
-  peak minus the pre-flash firing rate of the same flashes. No baseline is
-  subtracted from the drawn traces, so the pre-flash shift stays visible.
+  Peak = `peaks.window_peak` (mean from -10 to +10 ms around the center of the
+  largest bin from 30 to 120 ms; until 2026-12-17 ±20 ms), in the window of the
+  observed peak for every source, so a model peak at another time reads low.
+  Response = peak minus the pre-flash firing rate of the same flashes. No
+  baseline is subtracted from the drawn traces, so the pre-flash shift stays
+  visible.
 - Kernels: those of the final refit of each unit (`results.fitted_kernels`),
   in Δ log firing rate; exp(kernel) is the factor on the firing rate.
 - Kernel peak (panel e): `peaks.window_peak` of each unit's kernel, in-port
