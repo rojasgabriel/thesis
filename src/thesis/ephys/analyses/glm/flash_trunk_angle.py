@@ -5,8 +5,9 @@ with the same trunk angle should have the same response.
 
 Comparison: left against right choices, flashes 0 to 160 ms after the center exit.
 Data, units, weights and the subtraction of empty flash slots: `flash_turn_side`.
-Only events with a synchronized bottom-view frame within 8 ms are used, so GRB006
-(no bottom view) is out. Head angle is not used: the head is hidden at these times.
+Sessions: the main session of each mouse (`SESSIONS`) with a bottom view: 3
+sessions of 3 mice. Only events with a synchronized bottom-view frame within
+8 ms are used; GRB006 has no bottom view. Head angle is not used: the head is hidden at these times.
 
 Trunk angle: from the tail base to the body middle in the image (DeepLabCut
 iteration 8, likelihood > 0.4), at the time of the flash or the empty slot. 0 =
@@ -21,10 +22,18 @@ Estimates, all on the same events, all with flash rate and time in the trial:
 - angle and position: also the body middle (x, y, linear and squared).
 - slope: response change for 30 deg of angle at the same side.
 
-Measure: early response, +-5 ms around the post-exit peak; one half of the units
-sets the peak time, the other half is measured.
+Measure: early response, the standard window peak (`flash_exit_approach.around`:
+raw mean from -10 to +10 ms around the center of the largest raw 10-ms bin, search
+in `peaks.PEAK_MS`); one half of the units sets the bin, the other half is
+measured. The response by angle in the figure (no model) takes the bin from all
+units and events (`by_angle`; printed with the check on halves of the trials).
+Printed checks of the bin choice: `flash_exit_approach.PICKS`. Flashes: gap
+before the flash >=160 ms; the printed check uses >=120 ms.
 Sampling unit: the mouse. Intervals of one mouse resample trials (`DRAWS`) and
-do the matching again each time.
+do the matching again each time. Figure: each mouse is a light marker; the mean of
+the mice +- SEM between mice is shown where every mouse has the point (bins with
+>=8 flashes for the response by angle). Right turns have too few flashes in
+some mice, so the figure shows left turns only.
 """
 
 import sys
@@ -36,9 +45,30 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
-from thesis.ephys.analyses.glm.flash_exit_approach import STEPS, dummies, load
+from thesis.behavior.trials import SESSIONS
+from thesis.ephys.analyses.glm.flash_exit_approach import (
+    BUMP,
+    KEEP,
+    MIN_SLOTS,
+    PICKS,
+    all_mice,
+    around,
+    dummies,
+    empty_steps,
+    interval,
+    kept,
+    load,
+    pairs,
+    peak_at,
+)
 from thesis.ephys.analyses.glm.flash_turn_side import PERIODS, N, design, measures
-from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_marker
+from thesis.plotting import (
+    PERIOD_COLORS,
+    REFERENCE_COLOR,
+    SLIDE_STYLE,
+    label_panels,
+    mouse_points,
+)
 
 DRAWS = 1000
 ANGLE_BIN = 15
@@ -73,8 +103,9 @@ def pose_terms(events, pose, weights, name):
     return np.hstack([d, (d - on @ d / on.sum()) * flash[:, None]])
 
 
-def analyze(events, halves, weights, side, rate, pose, draws, rng):
-    """Return, for each model, the early response (draw x side) and the slope (draw)."""
+def analyze(events, whole, halves, weights, side, rate, pose, draws, rng, pick="units"):
+    """Return, for each model, the early response (draw x side) or the slope (twice),
+    and the share of peak bins before 20 ms."""
     ids = np.unique(events[:, 0] * 1e5 + events[:, 1], return_inverse=True)[1]
     by_session = [np.unique(ids[events[:, 0] == s]) for s in np.unique(events[:, 0])]
     flash, exit_ms, angle = events[:, 4], events[:, 6], pose[:, 0]
@@ -96,50 +127,63 @@ def analyze(events, halves, weights, side, rate, pose, draws, rng):
                 np.add.at(copies, rng.choice(k, len(k)), 1)
             w = weights * copies[ids]
         for name, x in designs.items():
-            v = (
-                matched(w, flash, side, angle, exit_ms)
-                if name == "matched angle"
-                else w
-            )
-            xw = x * v[:, None]
-            pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True) @ xw.T
             out = []
-            for pair in halves if d == 0 else halves[[d % len(halves)]]:
-                beta = [pinv @ h for h in pair]
+            splits = halves if d == 0 else halves[[d % len(halves)]]
+            for pair in pairs(pick, splits, whole, w, events, rng):
+                beta = []
+                for a, (h, v) in enumerate(pair):
+                    # The fit has the same weights for both, but not for halves of trials.
+                    if a == 0 or pick == "trials":
+                        if name == "matched angle":
+                            v = matched(v, flash, side, angle, exit_ms)
+                        xw = x * v[:, None]
+                        pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True)
+                        pinv = pinv @ xw.T
+                    beta.append(pinv @ h)
                 for a in (0, 1):
-                    got, peak = measures(
-                        beta[a][: 2 * N].reshape(2, N, -1),
-                        beta[1 - a][: 2 * N].reshape(2, N, -1),
-                    )
+                    select = beta[a][: 2 * N].reshape(2, N, -1)
+                    got = measures(select, beta[1 - a][: 2 * N].reshape(2, N, -1))
+                    at = peak_at(select[:, PERIODS["post-exit"]].mean((0, 1)))
+                    soon = at - 35 < 20
                     if name == "slope":
-                        at = int(
-                            beta[a][: 2 * N]
-                            .reshape(2, N, -1)[:, PERIODS["post-exit"]]
-                            .mean((0, 1))[55:100]
-                            .argmax()
-                        )
-                        out.append(
-                            np.repeat(beta[1 - a][-1, 50 + at : 61 + at].mean(), 2)
-                        )
+                        out.append([*[around(beta[1 - a][-1], at)] * 2, soon])
                     else:
-                        out.append(got[0][:, PERIODS["post-exit"]].mean(1))
-            values[name].append(np.mean(out, 0))
+                        if pick == "trials":
+                            none = empty_steps(events, pair[1 - a][1], side)
+                            got[0][none] = np.nan
+                        after = np.nanmean(got[0][:, PERIODS["post-exit"]], 1)
+                        out.append([*after, soon])
+            values[name].append(np.nanmean(out, 0))
     return {name: np.array(v) for name, v in values.items()}
 
 
-def by_angle(events, whole, weights, side, angle, draws, rng):
+def by_angle(events, whole, weights, side, angle, draws, rng, pick="units"):
     """Return flash - empty slot (draw x side x angle bin) in the early window, no model."""
     flash = events[:, 4] == 1
-    mean = [
-        np.average(whole[flash == f], axis=0, weights=weights[flash == f])
-        for f in (1, 0)
-    ]
-    at = 55 + (mean[0] - mean[1])[55:100].argmax()
-    y = whole[:, at - 5 : at + 6].mean(1)
     ids = np.unique(events[:, 0] * 1e5 + events[:, 1], return_inverse=True)[1]
     cell = (np.digitize(angle, WIDE) - 1) * 4 + (side > 0) * 2 + flash
     ok = (angle >= WIDE[0]) & (angle < WIDE[-1])
     n = 4 * (len(WIDE) - 1)
+
+    def bin_at(w):
+        on, off = (np.average(whole[k], axis=0, weights=w[k]) for k in (flash, ~flash))
+        return peak_at(on - off)
+
+    def value(y, w):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = np.bincount(cell[ok], (w * y)[ok], n) / np.bincount(cell[ok], w[ok], n)
+        m = m.reshape(-1, 2, 2)
+        return (m[..., 1] - m[..., 0]).T
+
+    counts = np.bincount(cell[ok & flash], minlength=n).reshape(-1, 2, 2)[..., 1].T
+    if pick == "trials":
+        out = [
+            value(around(whole, bin_at(pair[a][1])), pair[1 - a][1])
+            for pair in pairs(pick, None, whole, weights, events, rng)
+            for a in (0, 1)
+        ]
+        return np.nanmean(out, 0)[None], counts
+    y = around(whole, bin_at(weights))
     out = []
     for d in range(draws + 1):
         w = weights * (
@@ -149,13 +193,8 @@ def by_angle(events, whole, weights, side, angle, draws, rng):
             if d
             else 1
         )
-        with np.errstate(invalid="ignore", divide="ignore"):
-            m = np.bincount(cell[ok], (w * y)[ok], n) / np.bincount(cell[ok], w[ok], n)
-        m = m.reshape(-1, 2, 2)
-        out.append((m[..., 1] - m[..., 0]).T)
-    return np.array(out), np.bincount(cell[ok & flash], minlength=n).reshape(-1, 2, 2)[
-        ..., 1
-    ].T
+        out.append(value(y, w))
+    return np.array(out), counts
 
 
 def read_pose(f):
@@ -178,19 +217,20 @@ def read_pose(f):
 
 
 def mouse_job(args):
-    mouse, files = args
+    mouse, files, min_slots, local, pick = args
+    draws = DRAWS if pick == "units" else 0
     rng = np.random.default_rng(int(mouse[3:]))
-    events, whole, halves, weights = load(files, rng)
+    events, whole, halves, weights = load(files, rng, min_slots, local)
     side, rate, pose = [], [], []
     for i, f in enumerate(files):
         lookup = {
             int(a): b for a, *b in np.load(f.parents[1] / "sides" / f"{f.stem}.npy")
         }
         s, r = np.array([lookup[int(n)] for n in events[events[:, 0] == i, 1]]).T
-        e = np.load(f)["events"][:, 5]
+        e = np.load(f)["events"]
         side.append(s)
         rate.append(r)
-        pose.append(read_pose(f)[(e >= STEPS[0]) & (e < STEPS[-1])])
+        pose.append(read_pose(f)[kept(e, min_slots)])
     side, rate, pose = np.concatenate(side), np.concatenate(rate), np.concatenate(pose)
     seen = np.isfinite(pose[:, 0])
     # Angle by time from the exit: one value for each trial and bin.
@@ -226,22 +266,35 @@ def mouse_job(args):
             float(np.average(pose[k, 0][g], weights=w[g])), 1
         )
     result = analyze(
-        events[k], halves[:, :, k], weights[k], side[k], rate[k], pose[k], DRAWS, rng
+        events[k],
+        whole[k],
+        halves[:, :, k],
+        weights[k],
+        side[k],
+        rate[k],
+        pose[k],
+        draws,
+        rng,
+        pick,
     )
     return (
         mouse,
         info,
         curve,
         result,
-        by_angle(events[k], whole[k], weights[k], side[k], pose[k, 0], DRAWS, rng),
+        by_angle(
+            events[k], whole[k], weights[k], side[k], pose[k, 0], draws, rng, pick
+        ),
     )
 
 
 def report(done):
     rows = []
-    for mouse, info, _, result, _ in done:
+    for mouse, info, _, result, tuning in done:
         print(mouse, info)
+        print("  response by angle (left, right):", tuning[0][0].round(2))
         for name, v in result.items():
+            print(f"  {name}: {v[0, 2]:.0%} of peak bins before 20 ms")
             items = {
                 "left": v[:, 0],
                 "right": v[:, 1],
@@ -250,18 +303,16 @@ def report(done):
             for what, x in (
                 items.items() if name != "slope" else [("per 30 deg", v[:, 0])]
             ):
-                rows.append(
-                    [mouse, name, what, x[0], *np.percentile(x[1:], [2.5, 97.5])]
-                )
+                rows.append([mouse, name, what, x[0], *interval(x[1:])])
             if name in MODELS[1:]:
-                x = np.subtract(*v.T) - np.subtract(*result[MODELS[0]].T)
+                x = (v[:, 0] - v[:, 1]) - np.subtract(*result[MODELS[0]][:, :2].T)
                 rows.append(
                     [
                         mouse,
                         name,
                         "change of left - right",
                         x[0],
-                        *np.percentile(x[1:], [2.5, 97.5]),
+                        *interval(x[1:]),
                     ]
                 )
     df = pd.DataFrame(rows, columns="mouse model what value lo hi".split())
@@ -282,98 +333,73 @@ def report(done):
 
 def plot(root, done, df):
     green = list(PERIOD_COLORS.values())[1]
+    mice = [mouse for mouse, *_ in done]
+    bins = np.arange(len(TIMES) - 1)
+    sides = [(-1, "-", False), (1, ":", True)]
     with plt.rc_context(SLIDE_STYLE):
-        fig = plt.figure(figsize=(15.5, 7.6))
-        grid = fig.add_gridspec(
-            2, 3, left=0.07, right=0.66, bottom=0.12, top=0.93, hspace=0.45, wspace=0.3
-        )
-        top = [fig.add_subplot(grid[0, i]) for i in range(3)]
-        low = [fig.add_subplot(grid[1, i]) for i in range(3)]
-        last = fig.add_axes([0.735, 0.12, 0.25, 0.81])
-        for letter, ax in zip("abcdefg", [*top, *low, last]):
-            ax.text(
-                -0.2,
-                1.06 if ax is not last else 1.025,
-                letter,
-                transform=ax.transAxes,
-                weight="bold",
-                fontsize=17,
-            )
+        fig, axes = plt.subplots(1, 3, figsize=(15, 4.6), width_ratios=[1.2, 1, 1])
+        fig.subplots_adjust(left=0.07, right=0.99, bottom=0.2, top=0.9, wspace=0.38)
+        label_panels(axes, x=-0.2, y=1.04, size=17)
+        a, b, c = axes
+        shown = []
+        for ax in axes:
             ax.axhline(0, color=REFERENCE_COLOR, lw=1, zorder=0)
-        for i, (mouse, _, curve, _, (tuning, counts)) in enumerate(done):
-            marker = mouse_marker(mouse)
-            for s, ls, fill in [(-1, "-", green), (1, ":", "white")]:
-                c = curve[
-                    (curve.side == s)
-                    & (curve["size"] >= 10)
-                    & curve.bin.between(0, len(TIMES) - 2)
+        for s, ls, hollow in sides:
+            values = all_mice(
+                [
+                    curve[(curve.side == s) & (curve["size"] >= 10)]
+                    .set_index("bin")["mean"]
+                    .reindex(bins)
+                    for _, _, curve, *_ in done
                 ]
-                top[i].errorbar(
-                    TIMES[c.bin] + 20,
-                    c["mean"],
-                    1.96 * c["sem"],
-                    color=green,
-                    ls=ls,
-                    marker=marker,
-                    mfc=fill,
-                    ms=6,
-                    lw=1.6,
-                    elinewidth=1.1,
-                )
-                j = int(s > 0)
-                ok = counts[j] >= 8
-                mid = (WIDE[:-1] + WIDE[1:]) / 2 + 3 * s
-                lo, hi = np.nanpercentile(tuning[1:, j], [2.5, 97.5], axis=0)
-                low[i].vlines(mid[ok], lo[ok], hi[ok], color=green, lw=1.1)
-                low[i].plot(
-                    mid[ok],
-                    tuning[0, j][ok],
-                    marker,
-                    color=green,
-                    ls=ls,
-                    mfc=fill,
-                    ms=7,
-                    lw=1.6,
-                )
-            top[i].axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
-            top[i].set_title(mouse, fontsize=14)
-            top[i].set(
-                xlabel="time from exit (ms)", xlim=(-40, 360), xticks=[0, 100, 200, 300]
             )
-            low[i].set(
-                xlabel="trunk angle at the flash (°)",
-                xlim=(-75, 75),
-                xticks=[-60, -30, 0, 30, 60],
+            j = int(s > 0)
+            tuned = all_mice(
+                [
+                    np.where(counts[j] >= 8, tuning[0, j], np.nan)
+                    for *_, (tuning, counts) in done
+                ]
             )
-        for row in (top, low):
-            lims = np.array([ax.get_ylim() for ax in row])
-            for ax in row:
-                ax.set_ylim(lims[:, 0].min(), lims[:, 1].max())
-        top[0].set_ylabel("trunk angle (°)\nright port ← → left port")
-        low[0].set_ylabel("early response, 0-160 ms\n(÷ mean rate)")
-        top[0].text(
+            mid = (WIDE[:-1] + WIDE[1:]) / 2 + 3 * s
+            x = TIMES[bins] + 20 + 3 * s
+            for ax, at, v in [(a, x, values), (b, mid, tuned)]:
+                ax.plot(at, np.nanmean(v, 0), color=green, ls=ls, lw=1.6)
+                mouse_points(ax, at, v, mice, green, hollow)
+            if not (np.isnan(values).all() and np.isnan(tuned).all()):
+                shown.append("left turn: filled" if s < 0 else "right turn: open")
+        a.axvline(0, color=REFERENCE_COLOR, ls="--", lw=1, zorder=0)
+        a.set(
+            xlabel="time from exit (ms)",
+            xlim=(-40, 360),
+            xticks=[0, 100, 200, 300],
+            ylabel="trunk angle (°)\nright port ← → left port",
+        )
+        b.set(
+            xlabel="trunk angle at the flash (°)",
+            xlim=(-75, 75),
+            xticks=[-60, -30, 0, 30, 60],
+            ylabel="early response, 0-160 ms\n(÷ mean rate)",
+        )
+        a.text(
             0.14,
-            0.99,
-            "left turn: filled\nright turn: open",
+            0.97,
+            "\n".join(shown),
             color=green,
             va="top",
-            transform=top[0].transAxes,
+            transform=a.transAxes,
             fontsize=13,
         )
-        for i, (mouse, *_) in enumerate(done):
-            g = (
-                df[(df.mouse == mouse) & (df.what == "left - right")]
-                .set_index("model")
-                .loc[MODELS]
-            )
-            x = np.arange(len(MODELS)) + (i - (len(done) - 1) / 2) * 0.2
-            last.vlines(x, g.lo, g.hi, color=green, lw=1.3)
-            last.plot(x, g.value, mouse_marker(mouse), color=green, ms=9)
-        last.set(
-            xlim=(-0.5, len(MODELS) - 0.5),
-            ylabel="early response, left minus right turn (÷ mean rate)",
+        values = (
+            df[df.what == "left - right"]
+            .pivot(index="mouse", columns="model", values="value")
+            .loc[mice, MODELS]
         )
-        last.set_xticks(
+        mouse_points(c, np.arange(len(MODELS)), values, mice, green)
+        c.set(
+            xlim=(-0.5, len(MODELS) - 0.5),
+            ylabel="early response, left minus\nright turn (÷ mean rate)",
+        )
+        c.set_xticks(
             range(len(MODELS)),
             ["no pose", "matched\nangle", "angle\nin fit", "angle,\nposition"],
         )
@@ -406,14 +432,15 @@ def synthetic(seed):
     base = 1 + (1 + (side < 0))[:, None] * np.exp(
         -((exit_ms[:, None] + time - 40) ** 2) / 3000
     )
-    bump = np.exp(-((time - 30) ** 2) / 50)
+    bump = BUMP
     out = []
     for size in (0.4 + 0.5 * (side < 0), 0.8 + 0.3 * angle / 30):
         y = base + (flash * size)[:, None] * bump
         halves = np.array([[y + 0.5 * rng.standard_normal(y.shape) for _ in "ab"]])
         halves -= halves[..., :40].mean(-1, keepdims=True)
-        got = analyze(events, halves, np.ones(n), side, rate, pose, 0, rng)
-        out.append([np.subtract(*got[m][0]) for m in MODELS] + [got["slope"][0, 0]])
+        ones = np.ones(n)
+        got = analyze(events, y, halves, ones, side, rate, pose, 0, rng)
+        out.append([np.subtract(*got[m][0, :2]) for m in MODELS] + [got["slope"][0, 0]])
     return out
 
 
@@ -426,30 +453,36 @@ def demo(pool):
         " only the angle matters:",
         angle.tolist(),
     )
-    # The mean over 11 ms keeps 0.86 of the peak.
-    assert (np.abs(side - 0.86 * np.array([0.5, 0.5, 0.5, 0.5, 0])) < 0.06).all()
+    # The window keeps `KEEP` of the bump peak.
+    assert (np.abs(side - KEEP * np.array([0.5, 0.5, 0.5, 0.5, 0])) < 0.06).all()
     assert (
-        angle[0] > 0.15
+        angle[0] > 0.18 * KEEP
         and np.abs(angle[1:4]).max() < 0.06
-        and abs(angle[4] - 0.86 * 0.3) < 0.04
+        and abs(angle[4] - KEEP * 0.3) < 0.04
     )
 
 
 def run(root):
     files = [
         f
-        for f in sorted((root / "sessions").glob("GRB*.npz"))
+        for f in (root / "sessions" / f"{s}.npz" for s in SESSIONS)
         if list((root / "pose").glob(f"{f.stem}DLC*.csv"))
     ]
     mice = sorted({f.stem[:6] for f in files})
     with Pool(4) as pool:
         demo(pool)
-        done = pool.map(
-            mouse_job, [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        )
-    df = report(done)
-    df.to_csv(root / "trunk_angle.csv", index=False)
-    plot(root, done, df)
+        jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False, "units") for j in jobs])
+        df = report(done)
+        df.to_csv(root / "trunk_angle.csv", index=False)
+        plot(root, done, df)
+        print("\ncheck: gaps >=120 ms (the earlier rule)")
+        report(pool.map(mouse_job, [(*j, 3, False, "units") for j in jobs]))
+        print("\ncheck: baseline = the 40 ms before each flash")
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True, "units") for j in jobs]))
+        for pick, label in PICKS.items():
+            print(f"\ncheck: {label}")
+            report(pool.map(mouse_job, [(*j, MIN_SLOTS, False, pick) for j in jobs]))
 
 
 if __name__ == "__main__":
