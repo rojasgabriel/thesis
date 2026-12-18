@@ -8,8 +8,9 @@ Comparison: none new; a description of two existing results.
 
 - a: the in-port flash peak against the gap from the flash before, mean ±
   95% interval over the flash-excited units, each mouse, from
-  `flash_recovery.json` (`flash_recovery.py`: baseline -40 to 0 ms, peak 30
-  to 120 ms, ÷ the unit's mean rate; the sampling unit is the unit). The
+  `flash_recovery.json` (`flash_recovery.py`: the mean from
+  25 to 45 ms minus the pre-stimulus rate, ÷ the unit's mean rate; the
+  sampling unit is the unit). The
   curve is the GRB006 fit peak = A(1 − c e^(−gap/τ)), the recovery of a
   depressed resource (Tsodyks and Markram 1997, Eq. 2; Varela et al. 1997,
   Eq. 8). The first flash of a trial (no flash before) is drawn at the right

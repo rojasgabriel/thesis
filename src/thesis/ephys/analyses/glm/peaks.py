@@ -12,6 +12,10 @@ another) uses this measure:
   search. Since 2026-11-15 every analysis uses it; the single-largest-bin
   `peaks` is removed.
 
+Exception: the figures that compare inter-flash intervals (IFIs) read every
+unit, IFI and series in one window for each period (`shared_window`; Gabriel,
+2026-12-18). At short IFIs the largest bin of one unit is mostly noise.
+
 The same function gives the peak of the observed counts, of the rate of the
 fitted model, and of that rate with some terms set to 0. The units are those
 with the "excited" classification of StimulusResponse: a peak has no meaning
@@ -52,6 +56,10 @@ PEAK_MS = (0, 120)
 # the response is fast); the window is 20 ms wide. Before: 20, in practice five
 # 10 ms bins = 50 ms.
 PEAK_HALF_MS = 10
+# The center of the shared window (`shared_window`): the largest 10 ms bin of the
+# mean trace of the 4 mice (`SESSIONS`) at IFI >= 280 ms. `flash_by_ifi` reports
+# the bin again, so a change of the data shows there.
+SHARED_PEAK_MS = {"in-port": 35, "post-exit": 25}
 LAGS_MS = np.arange(BASELINE_MS[0], PEAK_MS[1])
 STIM_RESPONSE_PARAM_ID = 0
 # The flash-excited units of each session, {session: [unit id]} (`main`).
@@ -159,6 +167,28 @@ def window_peak(
     away = np.abs(centers - np.expand_dims(at, -1))
     weight = np.clip((PEAK_HALF_MS - away) / step + 0.5, 0, 1) * before_end
     return (trace * weight).sum(-1) / weight.sum(-1)
+
+
+def shared_window(
+    trace: np.ndarray, centers: np.ndarray, period: str, at: float | None = None
+) -> np.ndarray:
+    """Return the mean of the trace in the one window of all units of a period.
+
+    The window is ±`PEAK_HALF_MS` around `SHARED_PEAK_MS[period]`: 25 to 45 ms
+    in-port, 15 to 35 ms post-exit. It does not depend on the trace, so no split
+    of the trials is necessary. `at` (the center of a 10 ms bin) gives another
+    window, for a model with a later peak. `trace` and `centers` are those of
+    `window_peak`; no baseline is taken off.
+    """
+    at = SHARED_PEAK_MS[period] if at is None else at
+    mark = (np.abs(centers - at) < PSTH_BIN_MS / 2).astype(float)
+    return window_peak(trace, centers, np.broadcast_to(mark, np.shape(trace)))
+
+
+def window_label(period: str) -> str:
+    """Return the shared window as text, such as "25 to 45 ms"."""
+    at = SHARED_PEAK_MS[period]
+    return f"{at - PEAK_HALF_MS} to {at + PEAK_HALF_MS} ms"
 
 
 def window_peaks(trace: np.ndarray, latency: np.ndarray | None = None) -> np.ndarray:
