@@ -14,6 +14,16 @@ past spike history of each unit. All terms are additive in log rate. Each
 window is from `dmat.PRE_S` before to `dmat.POST_S` after the first flash; before
 the center entry no event term is on.
 
+No coupling: each unit is fit alone, with no terms from the spikes of other
+units (as the coupled GLM of Pillow et al. 2008 has). The question is about the
+flash response of one unit, not about correlations between units. In a
+behaving mouse, the other units also carry shared state (movement, arousal, the
+exit), and coupling terms would take part of a change at the exit from the
+flash kernels. The units also come from one probe and change from session to
+session, so a coupling filter would not have the same meaning in each session.
+Limit: the model cannot show if a change in the flash response is a gain change
+that all units share.
+
 Units: each unit must pass quality criterion set 1 (`unit_criteria_id=1`) and
 stability set 0 (`stability_param_id=0`). No sensory-response filter is
 applied. Unit 212 is excluded because its fitted spike-history term
