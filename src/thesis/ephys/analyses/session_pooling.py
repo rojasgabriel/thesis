@@ -43,8 +43,9 @@ flash, so the values are not those of isolated flashes; main, A and B share this
 
 Sampling unit: the mouse (mean +/- SEM between mice). The interval of one mouse
 resamples the trials inside each session (one draw for all units of the session;
-flashes and baseline follow their trial) and the units inside the mouse; also
-trials only and units only, to show which of the two is the larger noise source.
+flashes and baseline follow their trial) and the units inside the mouse, with a
+correction (`add_corrected`); also trials only and units only, to show which of
+the two is the larger noise source (`glm/trials_or_units.py` continues this).
 
 Checks of the matches (`match_checks`), on signals that UnitMatch does not use:
 the in-port flash trace, the post-exit minus in-port change in firing (15 to
@@ -175,14 +176,21 @@ def extract(mouse: str, session: str, out: Path) -> None:
     print(f"{path}: {len(ids)} units, {len(events)} events", flush=True)
 
 
-def load(path: Path) -> dict:
-    """Return the used events of one session; firing is divided by the mean rate."""
+def load(path: Path, clean: bool = False) -> dict:
+    """Return the used events of one session; firing is divided by the mean rate.
+
+    `clean`: only windows with no flash for >=120 ms after time 0 (flash and empty
+    slot alike) and, in-port, with their end before the center exit.
+    """
     with np.load(path) as file:
         d = {k: file[k] for k in file.files}
     e = d["events"]
     from_exit = e[:, 5]
     post = (from_exit >= 0) & (from_exit < 160)
-    used = (e[:, 2] >= 4) & (post | ((from_exit >= -480) & (from_exit < -40)))
+    in_port = (from_exit >= -480) & (from_exit < (-120 if clean else -40))
+    used = (e[:, 2] >= 4) & (post | in_port)
+    if clean:
+        used &= e[:, 4] > 100
     trial = np.searchsorted(d["prestim_trial"], e[used, 0].astype(int))
     if not np.array_equal(d["prestim_trial"][trial], e[used, 0].astype(int)):
         raise ValueError(f"{path.name}: an event trial has no baseline")
@@ -203,11 +211,13 @@ def load(path: Path) -> dict:
     )
 
 
-def load_mouse(mouse: str, matches: Path, out: Path) -> tuple[dict, pd.DataFrame]:
+def load_mouse(
+    mouse: str, matches: Path, out: Path, clean: bool = False
+) -> tuple[dict, pd.DataFrame]:
     """Return the matched sessions with a flash file, and the UnitMatch row of each unit."""
     ids = pd.read_csv(matches / f"{mouse}_ids.csv", dtype={"session": str})
     data = {
-        s: load(path)
+        s: load(path, clean)
         for s in sorted(ids.session.unique())
         if (path := out / "sessions" / f"{mouse}_{s}.npz").exists()
     }
@@ -275,7 +285,10 @@ def measures(trace: np.ndarray, evoked: np.ndarray) -> np.ndarray:
 
 
 def scenarios(mouse: str, data: dict, ids: pd.DataFrame) -> dict:
-    """Return {scenario: [unit]}; a unit is a list of (session, row in the file)."""
+    """Return {scenario: [unit]}; a unit is a list of (session, row in the file).
+
+    "A+B": the units of A, each with the flashes of all sessions of its track.
+    """
     main = RECORDED[mouse]
     row = {s: {u: i for i, u in enumerate(d["ids"])} for s, d in data.items()}
     clean = ids[~split_or_merge(ids)]
@@ -290,12 +303,13 @@ def scenarios(mouse: str, data: dict, ids: pd.DataFrame) -> dict:
     new = ids[~ids.track.isin(ids.loc[ids.session == main, "track"])]
     new = new.assign(n=new.session.map({s: d["n_post"] for s, d in data.items()}))
     new = new.sort_values("n", ascending=False).drop_duplicates("track")
-    source = new.session.value_counts().sort_index().to_dict()
-    print(f"{mouse}: sessions of the units that A adds: {source}")
+    single = [[(s, row[s][u])] for s, u in zip(new.session, new.unit_id)]
+    pooled = [tracks.get(track_of.get(u), b) for u, b in zip(units, base)]
     return {
         "main": base,
-        "A": base + [[(s, row[s][u])] for s, u in zip(new.session, new.unit_id)],
-        "B": [tracks.get(track_of.get(u), b) for u, b in zip(units, base)],
+        "A": base + single,
+        "B": pooled,
+        "A+B": pooled + [tracks.get(t, u) for t, u in zip(new.track, single)],
     }
 
 
@@ -327,7 +341,11 @@ def precision(mouse: str, matches: Path, out: Path, draws: int) -> list[dict]:
         return measures(*np.mean(traces, 0))
 
     rows = []
-    for scenario, units in scenarios(mouse, data, ids).items():
+    found = scenarios(mouse, data, ids)
+    added = pd.Series([u[0][0] for u in found["A"][len(found["main"]) :]], dtype=str)
+    print(f"{mouse}: units that A adds: {added.value_counts().sort_index().to_dict()}")
+    for scenario in ("main", "A", "B"):
+        units = found[scenario]
         value = estimate(units, False, False)
         for mode in ("both", "trials", "units"):
             boot = np.array(
@@ -358,11 +376,38 @@ def precision(mouse: str, matches: Path, out: Path, draws: int) -> list[dict]:
     return rows
 
 
+def add_corrected(table: pd.DataFrame) -> pd.DataFrame:
+    """Add the rows "corrected", the interval to report.
+
+    Resampling trials and units together ("both") counts the noise of each unit in
+    each trial 3 times (Owen 2007, "The pigeonhole bootstrap", Ann. Appl. Stat. 1,
+    386-411, corollary 1), trials only or units only counts it once. With a, b and c
+    the variance from trials, units and unit x trial: trials only = a + c, units
+    only = b + c, both = a + b + 3c, true = a + b + c. Widths stand for SDs, and the
+    ends of the interval move toward the value by the same factor.
+    """
+    key = ["mouse", "scenario", "measure"]
+    var = table.pivot(index=key, columns="resampled", values="width") ** 2
+    one = var.trials + var.units
+    c = (var.both - one).clip(lower=0).clip(upper=var[["trials", "units"]].min(axis=1))
+    factor = np.sqrt((one - c) / var.both).clip(upper=1).rename("factor")
+    rows = table[table.resampled == "both"].join(factor, on=key)
+    f = rows.pop("factor")
+    for end in ("lo", "hi"):
+        rows[end] = rows.value + f * (rows[end] - rows.value)
+    rows["width"], rows["sd"] = f * rows.width, f * rows.sd
+    return pd.concat([table, rows.assign(resampled="corrected")], ignore_index=True)
+
+
 def report_mean(table: pd.DataFrame) -> None:
-    """Print the mean of the mice and the two parts of the SEM between mice."""
-    both = table[table.resampled == "both"]
-    print(both.round(3).to_string(index=False))
-    for (measure, scenario), g in both.groupby(["measure", "scenario"], sort=False):
+    """Print the intervals, the mean of the mice and the two parts of the SEM."""
+    key = ["measure", "scenario", "mouse"]
+    print(table.pivot(index=key, columns="resampled", values="width").round(2))
+    corrected = table[table.resampled == "corrected"]
+    print(corrected.round(3).to_string(index=False))
+    for (measure, scenario), g in corrected.groupby(
+        ["measure", "scenario"], sort=False
+    ):
         if len(g) < 2 or g.value.isna().any():
             print(f"{measure}, {scenario}: undefined in a mouse")
             continue
@@ -498,6 +543,7 @@ def analyze(matches: Path, out: Path, draws: int) -> None:
     job = partial(precision, matches=matches, out=out, draws=draws)
     with Pool(len(RECORDED)) as pool:
         table = pd.DataFrame(sum(pool.map(job, RECORDED), []))
+    table = add_corrected(table)
     table.to_csv(out / "precision.csv", index=False)
     report_mean(table)
 
