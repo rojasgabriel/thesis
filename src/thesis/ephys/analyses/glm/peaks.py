@@ -45,7 +45,11 @@ from thesis.ephys.units import fetch_unit_table, sorting_key
 
 PSTH_BIN_MS = 10
 BASELINE_MS = (-40, 0)
-PEAK_MS = (30, 120)
+# The peak is searched from the flash on (2026-12-17, Gabriel: find where the peak
+# is). Before: from 30 ms, which missed the post-exit peak at about 25 ms. After
+# 120 ms the next flash can respond. A peak before about 20 ms cannot be visual;
+# for single units give one half of the trials as `latency_from` (noise picks).
+PEAK_MS = (0, 120)
 # Half-width of the window around the peak bin that gives the peak (2026-11-12,
 # Anne: a window, not the single largest bin). 10 ms since 2026-12-17 (Gabriel:
 # the response is fast); the window is 20 ms wide. Before: 20, in practice five
@@ -103,14 +107,13 @@ def window_peak(
     centers: np.ndarray,
     latency_from: np.ndarray | None = None,
     end_ms: float = PEAK_MS[1],
-    start_ms: float = PEAK_MS[0],
 ) -> np.ndarray:
     """Return the mean from -`PEAK_HALF_MS` to +`PEAK_HALF_MS` around the peak.
 
     The trace (last axis: time, never smoothed) has equal bins of at most
     `PSTH_BIN_MS` with these `centers`. The peak is the center of the largest
-    `PSTH_BIN_MS` bin of `latency_from` (default: `trace`), from `start_ms` to
-    `end_ms` (default `PEAK_MS`). Each bin counts with the part of it that is
+    `PSTH_BIN_MS` bin of `latency_from` (default: `trace`), from `PEAK_MS[0]` to
+    `end_ms` (default `PEAK_MS[1]`). Each bin counts with the part of it that is
     in the window, so the window is `2 * PEAK_HALF_MS` wide for each bin size:
     20 bins of 1 ms, or the peak bin and one half of each neighbor for 10 ms
     bins (the spikes of a bin count as equally spread; give 1 ms bins when you
@@ -125,7 +128,7 @@ def window_peak(
     assert k >= 1 and abs(k * step - PSTH_BIN_MS) < 1e-6, "bins of 10 ms or less"
     # The tolerance handles centers such as 1000 * 0.035 = 34.999...
     before_end = centers < end_ms - 1e-6
-    search = np.flatnonzero((centers >= start_ms - 1e-6) & before_end)
+    search = np.flatnonzero((centers >= PEAK_MS[0] - 1e-6) & before_end)
     search = search[: len(search) // k * k]
     bins = source[..., search].reshape(*source.shape[:-1], -1, k).mean(-1)
     at = centers[search].reshape(-1, k).mean(-1)[bins.argmax(-1)]
