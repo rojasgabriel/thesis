@@ -25,15 +25,15 @@ at least 80 ms after the flash before (the first flash of a train has no
 flash before and is not used). Only trials with both. Baseline: -40 to 0 ms
 of the same flash, so each flash has a baseline in its own period.
 
-Amplitude, linear in spike counts: one window per unit for both periods,
-±20 ms around the largest (flash-excited) or smallest (flash-suppressed)
-10-ms bin from 30 to 120 ms of the mean of its in-port and after-exit traces
-(all sessions pooled). Response = mean rate in that window − baseline, divided
-by the unit's mean rate over all its sessions (0.5 s before to 1.5 s after
-each first flash). Movement change = after exit − in port; for
-flash-suppressed units a negative change is a deeper dip. The report also
-gives the change with the full 30–120 ms window and with a window found in
-each period apart, because the response timing changes (b).
+Amplitude, linear in spike counts: one window per unit for both periods
+(`peaks.window_peak`), ±10 ms around the largest (flash-excited) or smallest
+(flash-suppressed) 10-ms bin from 0 to 120 ms of the mean of its in-port and
+after-exit traces (all sessions pooled). Response = mean rate in that window
+− baseline, divided by the unit's mean rate over all its sessions (0.5 s
+before to 1.5 s after each first flash). Movement change = after exit − in
+port; for flash-suppressed units a negative change is a deeper dip. The report
+also gives the change with the full 30–120 ms window, because the response
+timing changes (b).
 
 a. GRB064 only (GRB061 tracks are short and less reliable; its values are in
    the report). Each term is the difference of two independent half-trial
@@ -102,6 +102,7 @@ from scipy.stats import gaussian_kde, mannwhitneyu
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.ephys.analyses.unit_tracking import (
     BIN_S,
     CLASS_COLORS,
@@ -223,18 +224,16 @@ def gap_matched(subject: str, session: str) -> pd.DataFrame:
     return rows
 
 
-def window_for(trace: np.ndarray, kind: str) -> np.ndarray:
-    """Bins within 20 ms of the largest (excited) or smallest (suppressed) 30–120 ms bin."""
-    rate = trace.mean(0) / BIN_S
-    search = np.flatnonzero((MOV_CENTERS_MS > 30 - 1e-6) & (MOV_CENTERS_MS < 120))
-    pick = np.argmax(rate[search]) if kind == "excited" else np.argmin(rate[search])
-    at = MOV_CENTERS_MS[search[pick]]
-    return (np.abs(MOV_CENTERS_MS - at) <= 20 + 1e-6) & (MOV_CENTERS_MS < 120)
-
-
 def response(c: np.ndarray, window: np.ndarray, norm: float) -> float:
     rate = c.mean(0) / BIN_S
     return float((rate[window].mean() - rate[MOV_BASE].mean()) / norm)
+
+
+def peak_response(c: np.ndarray, latency_from: np.ndarray, norm: float) -> float:
+    """Response in the window of the unit: its peak, or its dip (`latency_from` < 0)."""
+    rate = c.mean(0) / BIN_S
+    peak = window_peak(rate, MOV_CENTERS_MS, latency_from=latency_from)
+    return float((peak - rate[MOV_BASE].mean()) / norm)
 
 
 def build_tracks(mouse: str) -> tuple[list, pd.DataFrame, dict]:
@@ -261,7 +260,7 @@ def build_tracks(mouse: str) -> tuple[list, pd.DataFrame, dict]:
         if not len(g):
             continue
         both = np.concatenate([*g["gm_port"], *g["gm_move"]])
-        window = window_for(both, kind)
+        latency_from = both.mean(0) * (1 if kind == "excited" else -1)
         norm = np.concatenate(list(g["gm_mean"])).mean() / np.ptp(MEAN_RATE_S)
         if norm <= 0:
             continue
@@ -270,7 +269,7 @@ def build_tracks(mouse: str) -> tuple[list, pd.DataFrame, dict]:
                 mouse=mouse,
                 track=f"{mouse}{track}",
                 kind=kind,
-                window=window,
+                latency_from=latency_from,
                 norm=norm,
                 spike_duration_ms=float(np.nanmedian(g["spike_duration_ms"])),
                 sessions=[
@@ -301,12 +300,12 @@ def movement_and_drift(tracks: list) -> pd.DataFrame:
     """Noise-corrected squared changes: movement (same session) and drift (two sessions)."""
     rows = []
     for t in tracks:
-        w, norm = t["window"], t["norm"]
+        source, norm = t["latency_from"], t["norm"]
         halves = []
         for s in t["sessions"]:
             odd, even = slice(0, None, 2), slice(1, None, 2)
             r = {
-                (period, half): response(s[period][sl], w, norm)
+                (period, half): peak_response(s[period][sl], source, norm)
                 for period in ("port", "move")
                 for half, sl in (("odd", odd), ("even", even))
             }
@@ -382,9 +381,9 @@ def movement_thirds(tracks: list) -> list:
         changes = {}
         for name, p in pooled.items():
             port, move = np.concatenate(p["port"]), np.concatenate(p["move"])
-            changes[name] = response(move, t["window"], t["norm"]) - response(
-                port, t["window"], t["norm"]
-            )
+            changes[name] = peak_response(
+                move, t["latency_from"], t["norm"]
+            ) - peak_response(port, t["latency_from"], t["norm"])
         out.append(
             dict(
                 track=t["track"],
@@ -1187,9 +1186,9 @@ def main() -> None:
     for t in tracks:
         port = np.concatenate([s["port"] for s in t["sessions"]])
         move = np.concatenate([s["move"] for s in t["sessions"]])
-        pooled[t["track"]] = response(move, t["window"], t["norm"]) - response(
-            port, t["window"], t["norm"]
-        )
+        pooled[t["track"]] = peak_response(
+            move, t["latency_from"], t["norm"]
+        ) - peak_response(port, t["latency_from"], t["norm"])
     allv = np.array(list(pooled.values()))
     lim = float(np.nanpercentile(np.abs(allv), 98))
     report["spike_duration"]["display_limit"] = lim
