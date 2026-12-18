@@ -503,10 +503,9 @@ def plot(root, done, df):
         names = ["all\nflashes", "same time\nin trial", "same body\nspeed"]
         differences(a, df, EXIT, names, ["black"] * 3, shift=-0.4, step=1.6)
         differences(a, df, EXIT, names, [REFERENCE_COLOR] * 3, "empty", 0.25, 1.6)
-        a.margins(y=0.2)  # space for the labels
         a.set_ylabel("±10 ms around peak, post-exit\nminus in-port (÷ mean rate)")
-        label(a, "flash", 0.98)
-        label(a, "no flash", 0.89, REFERENCE_COLOR)
+        label(a, "flash", 0.98, x=0.4)
+        label(a, "no flash", 0.89, REFERENCE_COLOR, 0.4)
         names = [f"{p}, {s}" for s in SIDE for p in ("in-port", "post-exit")]
         differences(b, df, names, [""] * 4, [orange, green] * 2)
         b.set_xticks([0.5, 2.5], ["same time\nfrom exit", "same time and\nflash rate"])
