@@ -4,9 +4,13 @@ Use observed spikes from fitted units >=2 Hz, all response signs, valid complete
 trial windows (-40 to 120 ms around onset, in-port windows end before exit).
 Exclude trial-first flashes from comparisons. Require >=15 flashes per period
 and all four mice per IFI. For order, match the three groups within each mouse
-on the previous IFI in 40-ms slots, including the long tail. Baselines are
--40 to 0 ms before trial-first or current flash. Units are paired observations
-nested in mice. The mouse-average PSTHs weight each mouse equally after
+on the previous IFI in 40-ms slots, including the long tail. Baseline: the
+pre-stimulus level of each unit, -40 to 0 ms before the trial-first flash
+(Gabriel, 2026-12-17); -40 to 0 ms before the current flash is the check
+"40 ms before each flash" ("Local" in the code). Units are paired observations
+nested in mice. Peak of a unit: `peaks.window_peak` (largest 10-ms bin from 0 to
+120 ms, +-10 ms), found in one random half of the trials and measured in the other
+half. The mouse-average PSTHs weight each mouse equally after
 unit averaging and show individual mice for groups with at least two mice.
 The four-mouse comparison retains all nonempty groups for 40, 80 and 120 ms,
 with trial bootstrap intervals conditional on these mice. As a sensitivity check,
@@ -29,9 +33,9 @@ from thesis.ephys.analyses.glm.flash_by_ifi import (
     IFIS,
     MIN_RATE_HZ,
     OUT,
-    window_peak,
 )
 from thesis.ephys.analyses.glm.flash_recovery import MIN_FLASHES
+from thesis.ephys.analyses.glm.peaks import window_peak
 
 CACHE = Path("results/flash_events.npz")
 
@@ -137,13 +141,20 @@ def summarize(events, counts, rate, rng):
     output = {}
     for label, w in masks.items():
         avg = w / w.sum(1, keepdims=True)
-        psth = (avg @ traces.reshape(len(trial), -1)).reshape(2, len(rate), -1)
-        peak = window_peak(psth, CENTERS_MS)
         # Keep simultaneous neurons and every flash on a trial in the same half.
         a, b = [h[:, None, :] * avg for h in (half, ~half)]
         for split in (a, b):
             assert np.all(split.sum(2) > 0)
             split /= split.sum(2, keepdims=True)
+        # The peak of each unit, found in one half and measured in the other.
+        a_psth, b_psth = [
+            (s @ traces.reshape(len(trial), -1)).reshape(*s.shape[:2], len(rate), -1)
+            for s in (a, b)
+        ]
+        peak = (
+            window_peak(a_psth, CENTERS_MS, latency_from=b_psth)
+            + window_peak(b_psth, CENTERS_MS, latency_from=a_psth)
+        ).mean(0) / 2
         for name, base, response in [
             ("Shared", prestim, fixed),
             ("Local", avg @ local, fixed - local),
@@ -174,20 +185,23 @@ def summarize(events, counts, rate, rng):
 
 
 def plot_order_psth(data, mice, windows):
-    """Plot unit-normalized PSTHs before and after local baseline subtraction."""
+    """Plot unit-normalized PSTHs before and after pre-stimulus subtraction."""
     import matplotlib.pyplot as plt
 
     from thesis.plotting import label_panels
 
-    groups = []
+    groups, levels = [], []
     for mouse in mice:
         _, rank, gap = data[mouse + "_events"].T
         weights = order_weights(rank, gap)[1:]
         weights /= weights.sum(1, keepdims=True)
         rates = np.einsum("ij,jkl->ikl", weights, data[mouse]) * 100
         groups.append(rates / data[mouse + "_rate"][None, :, None])
+        first = data[mouse][gap == -1] * 100.0 / data[mouse + "_rate"][None, :, None]
+        levels.append(first[:, :, BASELINE].mean((0, 2)))  # pre-stimulus
     pooled = np.concatenate(groups, axis=1)
     local = pooled - pooled[:, :, BASELINE].mean(-1, keepdims=True)
+    shared = pooled - np.concatenate(levels)[None, :, None]
     response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
     values = np.array(
         [
@@ -230,8 +244,8 @@ def plot_order_psth(data, mice, windows):
         for i, (ax, traces, title) in enumerate(
             zip(
                 axes,
-                [pooled, local, *groups],
-                ["Normalized firing rate", "Change from pre-flash rate", *mice],
+                [pooled, shared, *groups],
+                ["Normalized firing rate", "Change from pre-stimulus rate", *mice],
                 strict=True,
             )
         ):
@@ -248,13 +262,7 @@ def plot_order_psth(data, mice, windows):
             ax.set(
                 xlim=(-40, 120),
                 xticks=[-40, 0, 40, 80, 120],
-                ylim=(
-                    (-0.25, 0.65)
-                    if i == 1
-                    else (0.65, 1.72)
-                    if i == 0
-                    else (0.55, 1.98)
-                ),
+                ylim=(None if i == 1 else (0.65, 1.72) if i == 0 else (0.55, 1.98)),
             )
             if i < 2:
                 ax.set_xlabel("Time from flash onset (ms)")
@@ -704,8 +712,12 @@ def plot_index(results, labels):
                     )
                 ax.set(xlim=(0, 1.03), ylim=(-0.46, 0.96))
             axes[row, 0].set_ylabel(
-                "mean signed modulation index\n(baseline: before the "
-                + ("first flash)" if not row else "same flash)")
+                "mean signed modulation index\n"
+                + (
+                    "(pre-stimulus baseline)"
+                    if not row
+                    else "(check: 40 ms before each flash)"
+                )
             )
         for ax in axes[1]:
             ax.set_xlabel("mean absolute modulation index")

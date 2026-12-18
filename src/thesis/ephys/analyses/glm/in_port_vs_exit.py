@@ -28,16 +28,19 @@ measured in the window of the observed response.
   still gives each class. The units of all mice are pooled; the units of each
   mouse are in the JSON.
 - Measure: rate ÷ the mean rate of the unit (`checks`), 10-ms bins. The
-  response is the window peak of `checks` (`peaks.window_peak`: the mean
-  within ±20 ms of the largest 10-ms bin from 30 to 120 ms) minus the mean
-  from -40 to 0 ms of the in-port flashes of the same gap group, for both
-  periods (the rule of `peaks.py`: the baseline of the reference condition is
-  taken from both, so a higher rate before the flash after the exit stays in
-  the comparison). Each condition finds its own largest bin. All units have
+  response is the window peak of `checks` (`peaks.split_half_peak`: the mean
+  within ±10 ms of the largest 10-ms bin from 0 to 120 ms, found in one half
+  of the trials and measured in the other half) minus the
+  pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
+  flash of the trial; Gabriel, 2026-12-17), the same for both periods, so a
+  higher rate before the flash after the exit stays in the comparison. Until
+  2026-12-17 the baseline was the mean from -40 to 0 ms of the in-port flashes
+  of the same gap group; the paired difference (post-exit minus in-port) is
+  the same with both, only the level of each period changes. Each condition finds its own largest bin. All units have
   the same measure, the window peak (until 2026-12-10 a flash-suppressed unit
   had the window dip, around its smallest bin). The model
   trace is measured in the window of the observed trace of the same
-  condition, minus the in-port baseline of the model.
+  condition, minus the pre-stimulus level of the model.
 - Summary: the points only (no mean marker); the JSON gives, for all units
   and for each class, for the observed and the model values, the hierarchical
   median (mice, then units) of the paired difference (after exit minus in
@@ -57,9 +60,9 @@ measured in the window of the observed response.
   points, for the same units and the same IFI groups: mean ± SEM over units of
   the in-port and the post-exit trace on the same axes (the period colors),
   observed (top) and model prediction (bottom).
-  The baseline of the scatter is taken off both traces of each unit (the mean
-  from -40 to 0 ms of its in-port trace of the same IFI group), so the higher
-  rate before a flash after the exit stays visible. A unit is in a panel if it
+  The baseline of the scatter is taken off both traces of each unit (its
+  pre-stimulus level), so the higher rate before a flash after the exit stays
+  visible. A unit is in a panel if it
   has a point in that scatter panel.
 
 Writes results/glm/models/<model>/in_port_vs_exit.json and
@@ -95,7 +98,6 @@ from thesis.ephys.analyses.glm.checks import (
     OUT,
 )
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE
-from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.plotting import (
     FIGURE_STYLE,
     OBSERVED_COLOR,
@@ -127,16 +129,17 @@ def unit_class(unit) -> str:
 SOURCES = ("observed", "model")  # index in the traces of `checks`
 
 
-def response(unit, key, source: int = 0, reference=None) -> float:
-    """The window peak of the flashes of `key`.
+def response(unit, key, source: int = 0, reference="first flash") -> float:
+    """The split-half window peak (`checks`) of the flashes of `key`.
 
     `source` 0 is the observed trace, 1 the model prediction, measured in the
-    window of the observed trace. The baseline is that of the flashes of
-    `reference` (default: `key`). NaN without `MIN_FLASHES` flashes in either.
+    window of the observed trace. The baseline is the mean from -40 to 0 ms of
+    the flashes of `reference` (default: the first flash, the pre-stimulus
+    level; `key` gives the check "40 ms before each flash"). NaN without
+    `MIN_FLASHES` flashes in either.
     """
-    traces = unit["trace", key]
-    peak = window_peak(traces[source], CENTERS_MS, latency_from=traces[0])
-    baseline = unit["trace", key if reference is None else reference][source]
+    peak = unit["split-half peak", key][source]
+    baseline = unit["trace", reference][source]
     return float(peak - baseline[BASELINE].mean())
 
 
@@ -149,8 +152,8 @@ def main() -> None:
     unit_label = "spikes/s" if hz else "firing rate ÷ mean"
     name = "in_port_vs_exit_hz" if hz else "in_port_vs_exit"
     data = pickle.loads((OUT / model / "checks_units.pkl").read_bytes())
-    if "mean_rate_hz" not in data[0]["units"][0]:
-        raise SystemExit(f"Rerun checks for {model}: no values of all units.")
+    if ("split-half peak", "first flash") not in data[0]["units"][0]:
+        raise SystemExit(f"Rerun checks for {model}: no split-half peaks.")
     mice = [d["subject"] for d in data]
 
     # values[source, panel][class] = one (unit, 2) array per mouse: in port,
@@ -163,8 +166,7 @@ def main() -> None:
                     np.array(
                         [
                             [
-                                response(u, k, j, keys[0])
-                                * (u["mean_rate_hz"] if hz else 1)
+                                response(u, k, j) * (u["mean_rate_hz"] if hz else 1)
                                 for k in keys
                             ]
                             for u in d["units"]
@@ -225,8 +227,8 @@ def main() -> None:
         "min_mean_rate_hz": MIN_RATE_HZ,
         "units_below_min_rate": left_out,
         "measure": ("spikes/s" if hz else "rate ÷ unit mean rate")
-        + "; window peak of each condition (all units) minus the -40 to 0 ms "
-        "baseline of the in-port flashes of the same gap group",
+        + "; window peak of each condition (all units) minus the pre-stimulus "
+        "level of the unit (-40 to 0 ms before the first flash of the trial)",
         "display_limits": limits,
         **{
             panel: {
@@ -341,9 +343,19 @@ def main() -> None:
                     if u["mean_rate_hz"] >= MIN_RATE_HZ
                 ]
             )
-            traces = traces[np.isfinite(traces).all((1, 2, 3))]
-            # the baseline of the scatter: that of the in-port trace, for both
-            traces -= traces[:, :1][..., BASELINE].mean(-1, keepdims=True)
+            keep = np.isfinite(traces).all((1, 2, 3))
+            traces = traces[keep]
+            # the baseline of the scatter: the pre-stimulus level of each unit
+            level = np.array(
+                [
+                    u["trace", "first flash"][..., BASELINE].mean(-1)
+                    * (u["mean_rate_hz"] if hz else 1)
+                    for d in data
+                    for u in d["units"]
+                    if u["mean_rate_hz"] >= MIN_RATE_HZ
+                ]
+            )  # unit, source
+            traces -= level[keep, None, :, None]
             counts.append(f"{len(traces)} units")
             for source, axis in enumerate(axes[:, col]):
                 for period, (_, color) in enumerate(series):
@@ -384,7 +396,7 @@ def main() -> None:
             axes[:, 0], ("observed", f"{prediction} prediction"), strict=True
         ):
             axis.set_ylabel(source)
-        figure.supylabel(f"change from in-port baseline ({unit_label})", fontsize=10)
+        figure.supylabel(f"firing minus pre-stimulus ({unit_label})", fontsize=10)
         label_panels(axes.ravel(), x=-0.1)
         print(save_figure(figure, OUT / model / f"{name}_psth"))
 

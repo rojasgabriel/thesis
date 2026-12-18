@@ -12,7 +12,7 @@ No new fit; the kernels are from the final refit of each unit (`fit.py`).
 - Response of a unit in a condition: the mean of its kernel from
   `RESPONSE_MS` after the flash (Δ log rate).
 - Peak of a condition (`peak`): the mean kernel within `peaks.PEAK_HALF_MS`
-  of its largest value from 30 to 120 ms (`peaks.window_peak`, 1-ms lags),
+  of its largest value from 0 to 120 ms (`peaks.window_peak`, 1-ms lags),
   the peak measure of the observed and model rates.
 - Dip of a condition (`dip`): the same window around its most negative value,
   for the flash-suppressed units.

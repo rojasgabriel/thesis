@@ -19,8 +19,8 @@ after the exit, so every unit has a value in both periods (paired).
   120, 160, 200+ ms; the first flash of a trial has no gap).
 - Measure (as `peaks.py`): per unit and condition, the mean rate in 10-ms
   bins; baseline = the in-port rate from -40 to 0 ms, the same baseline for
-  both periods; peak = the mean over the bins within 20 ms of the largest bin
-  from 30 to 120 ms (`peaks.window_peak`; until 2026-11-12 the largest bin
+  both periods; peak = the mean over the bins within 10 ms of the largest bin
+  from 0 to 120 ms (`peaks.window_peak`; until 2026-11-12 the largest bin
   alone), minus that baseline, found in each period apart;
   divided by the unit's mean rate (0.5 s before to 1.5 s after the first
   flash). The sampling unit is the unit; tests within each mouse (Wilcoxon

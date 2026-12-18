@@ -26,7 +26,7 @@ Comparison: the observed rate against the rate of the final refit of each unit
   of each trial (`exit_flash_pairs.mean_rate`, the normalization of the
   observed peaks; until 2026-11-13: the mean over all valid bins); baseline = the in-port rate
   from -40 to 0 ms of the last in-port flash, the same for both periods; peak
-  = the mean over the bins within 20 ms of the largest observed bin from 30
+  = the mean over the bins within 10 ms of the largest observed bin from 0
   to 120 ms (`peaks.window_peak`), minus that baseline. Every version is
   measured in the window of the observed peak, so the model is not measured
   at its own peak (until 2026-11-12: the largest bin of each version). Each
