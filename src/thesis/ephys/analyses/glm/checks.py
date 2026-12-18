@@ -37,7 +37,7 @@ measure, and each comparison is paired by unit.
   the port is used only if its window (-40 to 120 ms) ends before the exit,
   and a flash after the exit only if it is in the valid bins
   (`flash_recovery.flash_windows`). Window peak = `peaks.window_peak` (the
-  mean within ±20 ms of the largest 10-ms bin from 30 to 120 ms) minus the
+  mean within ±10 ms of the largest 10-ms bin from 30 to 120 ms) minus the
   pre-stimulus level of the unit: the mean from -40 to 0 ms of its
   first-flash trace (before the first flash of the trial), the observed and
   the predicted trace each minus its own level, so that an error of the

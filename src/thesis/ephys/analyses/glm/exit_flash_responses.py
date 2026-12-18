@@ -16,7 +16,7 @@ left out: the response to the flash before falls into their windows.
   grid; a window must lie fully inside the valid interval.
 - Measures, per unit and group, from the trial mean in 10-ms bins: the rate
   before the flash (mean from -40 to 0 ms), the peak above it (since
-  2026-11-15 `peaks.window_peak`: the mean over ±20 ms around the largest bin
+  2026-11-15 `peaks.window_peak`: the mean over ±10 ms around the largest bin
   from 30 to 120 ms, minus that rate; before, the largest bin), and the model
   miss (observed peak minus
   the mean peak of `DRAWS` Poisson draws of the held-out model rate of the
@@ -31,7 +31,7 @@ left out: the response to the flash before falls into their windows.
 - Group (`--group`): "excited" (default), the flash-excited units of
   `flash_excited_units.json` (`peaks.excited_units`); "flash-suppressed", the units whose
   flash weights are below 0 (`flash_weight_check.json`, weight + 1.96 SE < 0),
-  with the dip (the rate before the flash minus the mean over ±20 ms around
+  with the dip (the rate before the flash minus the mean over ±10 ms around
   the smallest bin from 30 to 120 ms) in place of the peak; outputs with
   `_flash_suppressed`.
 - Units: the units of the group,

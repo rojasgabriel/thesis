@@ -35,7 +35,7 @@ Measures:
   half 1 of A against half 2 of B and the reverse, averaged.
 - ACG: spike counts at lags of 1 to 50 ms, 1-ms bins.
 - flash response for movement: window peak (flash-excited) or window dip
-  (flash-suppressed), the mean over ±20 ms around the largest (smallest)
+  (flash-suppressed), the mean over ±10 ms around the largest (smallest)
   10-ms bin from 30 to 120 ms (`peaks.window_peak`), minus the -40 to 0 ms
   baseline of the same flash, divided by the mean rate (0.5 s before to
   1.5 s after each first flash, as `exit_flash_pairs.mean_rate`).

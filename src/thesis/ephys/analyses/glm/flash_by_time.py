@@ -38,9 +38,9 @@ then units).
   the same for all units of a session, so a group under the minimum drops all
   units of that session from that group; the JSON lists the dropped
   (session, group, flashes).
-- Response (as `flash_recovery.py`): the trial-mean rate in 10-ms bins,
+- Response (as `flash_recovery.py`): the trial-mean rate in 1-ms bins,
   divided by the mean rate of the unit over all valid bins; the window peak
-  (`peaks.window_peak`: the mean within 20 ms of the largest bin from 30 to
+  (`peaks.window_peak`: the mean within 10 ms of the largest bin from 30 to
   120 ms) minus the pre-stimulus level of the unit (the mean from -40 to 0 ms
   before the first flash of the trial; Gabriel, 2026-12-17), the same for all
   groups. The JSON also gives the check "40 ms before each flash": the peak
@@ -88,7 +88,7 @@ from thesis.ephys.analyses.glm import dmat, flash_by_gap
 from thesis.ephys.analyses.glm.fit import build_unit_counts, load_unit_records
 from thesis.ephys.analyses.glm.flash_by_gap import PERIODS, SMOOTH_MS, flashes_by_period
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
-from thesis.ephys.analyses.glm.flash_recovery import BASELINE, CENTERS_S, MIN_FLASHES
+from thesis.ephys.analyses.glm.flash_recovery import BASELINE, MIN_FLASHES
 from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ
 from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
 from thesis.ephys.analyses.glm.peaks import LAGS_MS, window_peak
@@ -125,7 +125,6 @@ TRACE_GAPS = {
 NAMES = {"in port": "in-port", "after exit": "post-exit"}  # shown names
 FIRST = "first"
 CHECK = "40 ms before each flash"  # the old baseline, a named check
-CENTERS_MS = 1000 * CENTERS_S
 # Gap labels of panels d and e (flash peak units, ÷ mean): the smallest distance
 # between two labels, and between a label and the dashed line at 0.
 LABEL_GAP = 0.07
@@ -201,7 +200,7 @@ def session_groups(session: str, bin_ms: int) -> dict:
         for k, mask in used.items():
             trace = windows[mask].mean(0)
             binned = trace.reshape(-1, 10).mean(-1)
-            peak = window_peak(binned, CENTERS_MS)
+            peak = window_peak(trace, LAGS_MS + 0.5)
             row[k] = float(peak - prestim)
             row[k, CHECK] = float(peak - binned[BASELINE].mean())
             trace_row[k] = trace

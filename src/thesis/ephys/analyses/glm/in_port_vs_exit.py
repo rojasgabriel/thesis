@@ -29,7 +29,7 @@ measured in the window of the observed response.
   mouse are in the JSON.
 - Measure: rate ÷ the mean rate of the unit (`checks`), 10-ms bins. The
   response is the window peak of `checks` (`peaks.window_peak`: the mean
-  within ±20 ms of the largest 10-ms bin from 30 to 120 ms) minus the
+  within ±10 ms of the largest 10-ms bin from 30 to 120 ms) minus the
   pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
   flash of the trial; Gabriel, 2026-12-17), the same for both periods, so a
   higher rate before the flash after the exit stays in the comparison. Until

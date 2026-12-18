@@ -29,7 +29,7 @@ unit; and the IFI groups against each other. Observed data only, no model.
   first-flash windows of `checks`). The same baseline is taken off the in-port
   and the post-exit traces (the rule of `peaks.py`), so the higher rate
   before a post-exit flash stays visible as a shift of the trace above 0.
-- Response: `peaks.window_peak` of each unit's trace (the mean within ±20 ms
+- Response: `peaks.window_peak` of each unit's trace (the mean within ±10 ms
   of its largest 10-ms bin with a center from 30 to 120 ms) minus the
   baseline. Summary: mean ± SEM over units (the sampling unit is the unit; the
   units of all mice are pooled; per-mouse counts are in the JSON).

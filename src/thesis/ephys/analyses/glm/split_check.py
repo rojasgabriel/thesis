@@ -65,7 +65,7 @@ sets stays visible):
   the last two with IFI >= 200 ms only (`checks.LONG_GAP_SLOTS`). A test fold
   is 10% of the trials (13 to 30 trials), too few flashes per 40-ms IFI slot,
   so the IFIs are pooled; the per-slot flash counts of each fold are in the
-  JSON. Response = `peaks.window_peak` (mean within +-20 ms of the largest
+  JSON. Response = `peaks.window_peak` (mean within +-10 ms of the largest
   10-ms bin from 30 to 120 ms) minus the pre-stimulus level of the same set
   (the mean from -40 to 0 ms before the first flash of its trials; Gabriel,
   2026-12-17; until then the mean from -40 to 0 ms of the same flashes);

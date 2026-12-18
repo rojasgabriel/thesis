@@ -13,8 +13,8 @@ center exit), so the task period does not change with the gap.
   flash before, rounded to the 40-ms flash slot (`dmat.FLASH_SLOT_S`); gaps of
   `LONGEST_GROUP` slots or more are one group, at their median gap. The first
   flash of a trial (no flash before) is its own group, the recovered level.
-- Response: the trial mean in 10-ms bins, the window peak from 30 to 120 ms
-  after the flash (`peaks.window_peak`, the mean over ±20 ms around the
+- Response: the trial mean in 1-ms bins, the window peak from 30 to 120 ms
+  after the flash (`peaks.window_peak`, the mean over ±10 ms around the
   largest bin; since 2026-11-15, the largest bin before) minus the
   pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
   flash of the trial, the same for all groups; Gabriel, 2026-12-17), divided
@@ -132,14 +132,12 @@ def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, ...]:
         scale = (counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)
         traces = np.array(
             [
-                (counts[np.asarray(windows[k])] / dmat.BINWIDTH_S / scale)
-                .mean(0)
-                .reshape(-1, 10)
-                .mean(-1)
+                (counts[np.asarray(windows[k])] / dmat.BINWIDTH_S / scale).mean(0)
                 for k in keys
             ]
         )
-        peak = window_peak(traces, 1000 * CENTERS_S)
+        peak = window_peak(traces, LAGS_MS + 0.5)
+        traces = traces.reshape(len(keys), -1, 10).mean(-1)
         # the pre-stimulus level (first flash, -40 to 0 ms); the check: each group
         peaks.append(peak - traces[keys.index(np.inf), BASELINE].mean())
         checks.append(peak - traces[:, BASELINE].mean(-1))
