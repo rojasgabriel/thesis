@@ -259,11 +259,11 @@ def plot(scores: dict, subjects, series):
         )
         strip.set_ylabel("flash response, post-exit − in-port\n(firing rate ÷ mean)")
         # c: the same with the in-port flash kernel after the exit.
+        counter.sharey(strip)  # before the points, so the limits hold both panels
         for i, link in enumerate(LINKS):
             unit_strip(counter, i, series[f"in-port flash kernel, {link}"], MODEL_COLOR)
         counter.set_xticks(range(2), ["exponential", "softplus"])
         counter.set_title("model, in-port flash kernel\nafter the exit", fontsize=8)
-        counter.sharey(strip)
         for axis in (strip, counter):
             axis.axhline(0, color=REFERENCE_COLOR, lw=0.8, ls="--", zorder=0)
         label_panels([scatter, strip, counter], x=-0.2)
