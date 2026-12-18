@@ -17,9 +17,10 @@ Fast trains are rewarded on the right, so the side goes with the flash rate.
 x flash; error trials separate side and rate. In-port flashes are the control:
 the head is still, but the coming choice and the flash rate are the same.
 
-Measures, the standard window peak (`flash_exit_approach.around`: raw mean over
-the 10-ms bins within 20 ms of the largest raw 10-ms bin, search 20 to 120 ms
-after the flash); one half of the units sets the bin, the other half is measured:
+Measures, the standard window peak (`flash_exit_approach.around`: raw mean from
+-10 to +10 ms around the center of the largest raw 10-ms bin, search in
+`peaks.PEAK_MS`); one half of the units sets the bin, the other half is measured
+(printed checks of this choice: `flash_exit_approach.PICKS`):
 - early response: the post-exit peak bin of both sides together.
 - own peak: the post-exit peak bin of each side.
 Flashes: gap before the flash >=160 ms; the printed check uses >=120 ms.
@@ -52,12 +53,16 @@ from thesis.ephys.analyses.glm.flash_exit_approach import (
     CENTERS,
     KEEP,
     MIN_SLOTS,
+    PICKS,
     STEPS,
     all_mice,
     around,
     dummies,
+    empty_steps,
+    interval,
     load,
     mean_sem,
+    pairs,
     peak_at,
 )
 from thesis.ephys.analyses.glm.peaks import evoked_time
@@ -109,16 +114,19 @@ def solve(x, w, y):
     return beta[: 2 * N].reshape(2, N, -1)
 
 
+def peak_bins(select):
+    """Return the post-exit peak bins: of both sides together (twice), of each side."""
+    late = select[:, PERIODS["post-exit"]].mean(1)
+    return np.repeat(peak_at(late.mean(0)), 2), peak_at(late)
+
+
 def measures(select, measure):
     """Return early response and own peak (measure x side x step); `select` sets the bins."""
-    late = select[:, PERIODS["post-exit"]].mean(1)
-    common = np.repeat(peak_at(late.mean(0)), 2)
-    own = peak_at(late)
-    value = [[around(measure[s], at[s]) for s in (0, 1)] for at in (common, own)]
+    value = [[around(measure[s], at[s]) for s in (0, 1)] for at in peak_bins(select)]
     return np.array(value)
 
 
-def analyze(events, whole, halves, weights, side, rate, draws, rng):
+def analyze(events, whole, halves, weights, side, rate, draws, rng, pick="units"):
     session, trial = events[:, 0], events[:, 1]
     _, ids = np.unique(session * 1e5 + trial, return_inverse=True)
     by_session = [np.unique(ids[session == s]) for s in np.unique(session)]
@@ -127,29 +135,36 @@ def analyze(events, whole, halves, weights, side, rate, draws, rng):
         x = design(events, side, rate, weights, bool(m))
 
         def fit(w, splits):
-            out = []
-            for pair in splits:
-                p = [solve(x, w, h) for h in pair]
-                out += [measures(p[a], p[1 - a]) for a in (0, 1)]
-            return np.mean(out, 0)
+            out, bins = [], []
+            for pair in pairs(pick, splits, whole, w, events, rng):
+                p = [solve(x, v, h) for h, v in pair]
+                for a in (0, 1):
+                    got = measures(p[a], p[1 - a])
+                    if pick == "trials":
+                        got[:, empty_steps(events, pair[1 - a][1], side)] = np.nan
+                    out.append(got)
+                    common, own = peak_bins(p[a])
+                    bins.append([common[0] - 35, *(own - 35)])
+            return np.nanmean(out, 0), np.array(bins)
 
-        point = fit(weights, halves)
+        point, bins = fit(weights, halves)
         values, traces = [point], [solve(x, weights, whole)]
         for d in range(draws):
             copies = np.zeros(ids.max() + 1)
             for k in by_session:
                 np.add.at(copies, rng.choice(k, len(k)), 1)
             w = weights * copies[ids]
-            values.append(fit(w, halves[[d % len(halves)]]))
+            values.append(fit(w, halves[[d % len(halves)]])[0])
             traces.append(solve(x, w, whole))
         shown = np.array([tr[:, PERIODS["post-exit"]].mean(1) for tr in traces])
-        result[name] = np.array(values), evoked_time(shown, 0.25, baseline=0), shown
+        timing = evoked_time(shown, 0.25, baseline=0)
+        result[name] = np.array(values), timing, shown, bins
     return result
 
 
 def contrasts(v):
     """v: draw x side x step. Return each reported quantity for every draw."""
-    p = {k: v[:, :, g].mean(2) for k, g in PERIODS.items()}
+    p = {k: np.nanmean(v[:, :, g], 2) for k, g in PERIODS.items()}
     jump = p["after exit"] - p["late in-port"]
     out = {}
     for k, x in [
@@ -166,7 +181,7 @@ def contrasts(v):
 
 
 def mouse_job(args):
-    mouse, files, min_slots, local = args
+    mouse, files, min_slots, local, pick = args
     rng = np.random.default_rng(int(mouse[3:]))
     events, whole, halves, weights = load(files, rng, min_slots, local)
     side, rate = np.zeros((2, len(events)))
@@ -188,9 +203,10 @@ def mouse_job(args):
         for p in ("in-port", "post-exit")
     }
     rates = [np.round(rate[flash & (side == s)].mean(), 1) for s in (-1, 1)]
+    draws = DRAWS if pick == "units" else 0
     return (
         mouse,
-        analyze(events, whole, halves, weights, side, rate, DRAWS, rng),
+        analyze(events, whole, halves, weights, side, rate, draws, rng, pick),
         counts,
         rates,
     )
@@ -200,14 +216,20 @@ def report(done):
     rows = []
     for mouse, result, counts, rates in done:
         print(mouse, "flashes", counts, "| mean flash rate left, right", rates)
-        for name, (values, timing, _) in result.items():
-            lo, hi = np.nanpercentile(timing[1:], [2.5, 97.5], axis=0)
+        for name, (values, timing, _, bins) in result.items():
+            print(
+                f"  {name}: peak bins before 20 ms (both sides, left, right)",
+                (bins < 20).sum(0).tolist(),
+                f"of {len(bins)}, mean center",
+                bins.mean(0).round().tolist(),
+            )
+            lo, hi = interval(timing[1:])
             d = timing[:, 0] - timing[:, 1]
             print(
                 f"  {name}: post-exit 25 % evoked time, left {timing[0, 0]:.1f}"
                 f" [{lo[0]:.1f}, {hi[0]:.1f}] ms, right {timing[0, 1]:.1f}"
                 f" [{lo[1]:.1f}, {hi[1]:.1f}] ms, left - right {d[0]:.1f}"
-                f" {np.nanpercentile(d[1:], [2.5, 97.5]).round(1)} ms; draws without"
+                f" {interval(d[1:]).round(1)} ms; draws without"
                 f" a time: left {np.isnan(timing[1:, 0]).mean():.0%},"
                 f" right {np.isnan(timing[1:, 1]).mean():.0%}"
             )
@@ -224,7 +246,7 @@ def report(done):
                             measure,
                             what,
                             x[0],
-                            *np.percentile(x[1:], [2.5, 97.5]),
+                            *interval(x[1:]),
                         ]
                     )
     df = pd.DataFrame(rows, columns="mouse model measure what value lo hi".split())
@@ -356,14 +378,17 @@ def run(root):
     with Pool(4) as pool:
         demo(pool)
         jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False) for j in jobs])
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False, "units") for j in jobs])
         df = report(done)
         df.to_csv(root / "turn_side.csv", index=False)
         plot(root, done, df)
         print("\ncheck: gaps >=120 ms (the earlier rule)")
-        report(pool.map(mouse_job, [(*j, 3, False) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, 3, False, "units") for j in jobs]))
         print("\ncheck: baseline = the 40 ms before each flash")
-        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True, "units") for j in jobs]))
+        for pick, label in PICKS.items():
+            print(f"\ncheck: {label}")
+            report(pool.map(mouse_job, [(*j, MIN_SLOTS, False, pick) for j in jobs]))
 
 
 if __name__ == "__main__":

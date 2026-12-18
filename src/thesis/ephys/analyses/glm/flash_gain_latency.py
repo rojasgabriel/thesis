@@ -28,8 +28,10 @@ baseline cancels; the empty slots are balanced the same way and can be up to
 
 Measures, on the raw (never smoothed) mean 1-ms population trace of each
 mouse, context and gap:
-- amplitude: `peaks.window_peak` (mean within 20 ms of the largest 10 ms bin),
-  search from 20 ms, because the post-exit peak is at about 25-35 ms.
+- amplitude: `peaks.window_peak` (mean from -10 to +10 ms around the center of
+  the largest 10 ms bin in `peaks.PEAK_MS`). Printed next to it: the amplitude with the bin found in one
+  random half of the trials and the mean taken in the other half (both ways, mean
+  of `SPLITS` splits), without the bias of picking and measuring on the same trials.
 - time: `peaks.evoked_time`, the time to 25% of the evoked spikes from 0 to
   80 ms. NaN without a response above noise. One gain for all units keeps
   this time, so the paired difference (a) excludes that. Different gains of
@@ -68,26 +70,19 @@ from scipy.ndimage import gaussian_filter1d
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import peaks
+from thesis.ephys.analyses.glm.flash_exit_approach import peak_at
 from thesis.ephys.analyses.glm.flash_exit_matched import STEPS, balance, load
 from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE
 
 GAPS = ["120", "160-240", "≥280"]  # ms
 MERGE = np.array([0, 1, 1, 2])  # `load` gap classes 0-3 -> GAPS
 CONTEXTS = ["in-port", "post-exit"]
-START_MS = 20
-BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
+CENTERS_MS = np.arange(-40, 120) + 0.5
+SPLITS = 100
 MICE = ["GRB006", "GRB061", "GRB064", "GRB068"]
 FRACTION, END_MS = 0.25, 80
 ISOLATED_MS = 79  # next flash >=80 ms later; times are rounded to 0.1-0.5 ms
 DRAWS = 300
-
-
-def window_peak(binned):
-    """Return the `peaks.window_peak` measure with the search from `START_MS`."""
-    search = (BIN_MS >= START_MS - 1e-6) & (BIN_MS < peaks.PEAK_MS[1])
-    at = BIN_MS[search][np.argmax(binned[..., search], axis=-1)]
-    near = np.abs(BIN_MS - at[..., None]) <= peaks.PEAK_HALF_MS + 1e-6
-    return (binned * near).sum(-1) / near.sum(-1)
 
 
 def mouse_events(files, local=False, flash=True):
@@ -141,9 +136,62 @@ def means(e, z, w):
 
 def measures(traces, fraction=FRACTION, end_ms=END_MS):
     """Return amplitude and evoked time (..., context, gap) of raw mean traces."""
-    binned = traces.reshape(*traces.shape[:-1], -1, 10).mean(-1)
     # The traces are already minus their baseline.
-    return window_peak(binned), peaks.evoked_time(traces, fraction, end_ms, 0)
+    return (
+        peaks.window_peak(traces, CENTERS_MS),
+        peaks.evoked_time(traces, fraction, end_ms, 0),
+    )
+
+
+def split_amplitude(tables, rng):
+    """Return the amplitude (context, gap) with the bin from the other trial half,
+    and the share of these bins before 20 ms.
+
+    tables: [(events, traces)] of the flashes; a second entry (the empty slots,
+    with the same halves of the trials) is subtracted.
+    """
+    trials = np.unique(np.concatenate([e.session * 1e5 + e.trial for e, _ in tables]))
+    half = np.tile(np.arange(len(trials)) % 2, (SPLITS, 1))
+    half = rng.permuted(half, axis=1)
+    both = []
+    for h in (0, 1):
+        parts = []
+        for e, z in tables:
+            at = np.searchsorted(trials, (e.session * 1e5 + e.trial).to_numpy())
+            w = e.weight.to_numpy() * (half[:, at] == h)
+            parts.append(means(e, z, weights(e, w))[0])
+        both.append(parts[0] - parts[1] if len(parts) > 1 else parts[0])
+    peak = [
+        peaks.window_peak(x, CENTERS_MS, latency_from=y) for x, y in (both, both[::-1])
+    ]
+    both = np.concatenate(both)
+    early = np.where(np.isnan(both[..., 0]), np.nan, peak_at(both) - 35 < 20)
+    return np.nanmean(np.concatenate(peak), 0), np.nanmean(early, 0)
+
+
+def early_peaks(mice, traces, early):
+    """Print the peaks before 20 ms of each mouse and context."""
+    print("    peak bins before 20 ms (same trials; halves of the trials), gaps", GAPS)
+    for m, mouse in enumerate(mice):
+        for p, context in enumerate(CONTEXTS):
+            center = peak_at(traces[m, p]) - 35
+            share = ", ".join(f"{x:.0%}" for x in early[m, p])
+            print(
+                f"      {mouse} {context}: {(center < 20).sum()} of {len(center)}"
+                f" (centers {center.tolist()} ms); {share}"
+            )
+
+
+def split_all(tables, rng):
+    """Return `split_amplitude` of every mouse: amplitudes, shares of early bins."""
+    return map(np.array, zip(*(split_amplitude(list(t), rng) for t in tables)))
+
+
+def amplitude_line(name, mice, amp):
+    """Return post-exit minus in-port amplitude (mean of gaps): mean +- SEM, each mouse."""
+    v = np.nanmean(amp[:, 1] - amp[:, 0], -1)
+    each = "  ".join(f"{m} {x:.2f}" for m, x in zip(mice, v))
+    return f"    amplitude, {name}: {v.mean():.2f} +- {sem(v):.2f}  ({each})"
 
 
 def offset(amp, lat):
@@ -308,14 +356,24 @@ def main(root):
     traces = np.array([d[0][0] for d in done])
     count = np.array([d[1] for d in done])
     amp, lat = measures(traces)
+    rng = np.random.default_rng(1)
+    split, early = split_all([[d] for d in data], rng)
 
     rows = [
-        [mouse, c, gap, count[m, p, g], amp[m, p, g], lat[m, p, g]]
+        [mouse, c, gap, count[m, p, g], amp[m, p, g], split[m, p, g], lat[m, p, g]]
         for m, mouse in enumerate(mice)
         for p, c in enumerate(CONTEXTS)
         for g, gap in enumerate(GAPS)
     ]
-    cols = ["mouse", "context", "gap", "flashes", "amplitude", "time25"]
+    cols = [
+        "mouse",
+        "context",
+        "gap",
+        "flashes",
+        "amplitude",
+        "amplitude_split",
+        "time25",
+    ]
     df = pd.DataFrame(rows, columns=cols)
     print(df.to_string(index=False, float_format="%.3f"))
     df.to_csv(root / "gain_latency.csv", index=False)
@@ -323,6 +381,10 @@ def main(root):
     print("\npost-exit minus in-port time (ms), mean of mice +- SEM")
     print(line("main: 25% of evoked spikes, 0-80 ms", mice, *results(amp, lat)))
     print(f"    undefined times: {np.isnan(lat).sum()} of {lat.size}")
+    early_peaks(mice, traces, early)
+    print(amplitude_line("same trials", mice, amp))
+    print(amplitude_line("halves of the trials", mice, split))
+    print(line("main, amplitude from halves of the trials", mice, *results(split, lat)))
     level = traces[..., :40].mean(-1)
     print("    pre-flash level minus pre-stimulus (in-port, post-exit; mean of gaps):")
     for m, mouse in enumerate(mice):
@@ -336,6 +398,11 @@ def main(root):
     a, t = measures(tr)
     print(line("40 ms before each flash", mice, *results(a, t)))
     print(f"    undefined times: {np.isnan(t).sum()} of {t.size}")
+    split, early = split_all([[d] for d in local], rng)
+    early_peaks(mice, tr, early)
+    print(amplitude_line("same trials", mice, a))
+    print(amplitude_line("halves of the trials", mice, split))
+    print(line("(b) with amplitude from halves", mice, *results(split, t)))
 
     print("\ncheck: flash minus empty slot (no 40 ms offset correction)")
     empty = [
@@ -346,6 +413,11 @@ def main(root):
     a, t = measures(traces - tr0)
     print(line("flash minus empty slot", mice, *results(a, t)))
     print(f"    undefined times: {np.isnan(t).sum()} of {t.size}")
+    split, early = split_all(zip(data, empty), rng)
+    early_peaks(mice, traces - tr0, early)
+    print(amplitude_line("same trials", mice, a))
+    print(amplitude_line("halves of the trials", mice, split))
+    print(line("(b) with amplitude from halves", mice, *results(split, t)))
 
     print("\ncheck: fraction x window")
     for fraction in (0.10, 0.25, 0.50):

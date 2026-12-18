@@ -20,8 +20,11 @@ Measures, on the raw mean trace (1 ms bins) of each mouse and context:
   move it (different gains of early and late units can). A response that
   only narrows around the same peak also gives an earlier 25 % time.
 - duration: `evoked_time(0.75) - evoked_time(0.25)`.
-- peak: mean of the 10 ms bins within 20 ms of the largest bin from 20 ms on
-  (`peaks.window_peak`, search from 20 ms: the post-exit peak is near 25 ms).
+- peak: `peaks.window_peak`, the mean from -10 to +10 ms around the center of the
+  largest 10 ms bin in `peaks.PEAK_MS`.
+- peak_split: the same, with the bin found in one random half of the trials and
+  the mean taken in the other half (both ways, mean of `SPLITS` splits), so it
+  has no bias from picking and measuring the peak on the same trials.
 - mean: the mean evoked firing from 15 to 120 ms.
 Nothing is measured on smoothed data. The traces in panel a are smoothed with
 a 2 ms Gaussian for display only.
@@ -47,6 +50,7 @@ from scipy.stats import t
 
 from thesis.behavior.trials import SESSIONS
 from thesis.ephys.analyses.glm import peaks
+from thesis.ephys.analyses.glm.flash_exit_approach import peak_at
 from thesis.plotting import (
     PERIOD_COLORS,
     REFERENCE_COLOR,
@@ -55,9 +59,9 @@ from thesis.plotting import (
     mouse_marker,
 )
 
-START_MS = 20
-BIN_MS = np.arange(-35, 120, 10)  # centers of the 10 ms bins
-METRICS = ["time_ms", "duration_ms", "peak", "mean"]
+CENTERS_MS = np.arange(-40, 120) + 0.5
+SPLITS = 200
+METRICS = ["time_ms", "duration_ms", "peak", "mean", "peak_split"]
 CONTEXTS = ["in-port", "post-exit"]
 # analysis: (fraction, end_ms, isolated only, baseline = 40 ms before each flash)
 CHECKS = {
@@ -71,13 +75,21 @@ CHECKS = {
 }
 
 
-def window_peak(binned):
-    """Return the `peaks.window_peak` measure with the search from `START_MS`."""
-    # Local copy: switch to `peaks.window_peak(start_ms=...)` once it is merged.
-    search = (BIN_MS >= START_MS) & (BIN_MS < peaks.PEAK_MS[1])
-    at = BIN_MS[search][np.argmax(binned[..., search], axis=-1)]
-    near = np.abs(BIN_MS - at[..., None]) <= peaks.PEAK_HALF_MS
-    return (binned * near).sum(-1) / near.sum(-1)
+def split_peak(total, count, w, half):
+    """Return the peak of each draw with the bin from the other half of the trials,
+    and the bin centers (ms, half x draw).
+
+    total: trial x ms, count: flashes of each trial, w and half (0 or 1): draw x trial.
+    """
+    with np.errstate(invalid="ignore", divide="ignore"):
+        a, b = (
+            (w * (half == h)) @ total / ((w * (half == h)) @ count)[:, None]
+            for h in (0, 1)
+        )
+    both = [
+        peaks.window_peak(x, CENTERS_MS, latency_from=y) for x, y in ((a, b), (b, a))
+    ]
+    return np.mean(both, 0), peak_at(np.array([a, b])) - 35
 
 
 def measure(traces, fraction=0.25, end_ms=80):
@@ -85,7 +97,7 @@ def measure(traces, fraction=0.25, end_ms=80):
     time, start, stop = (
         peaks.evoked_time(traces, f, end_ms, baseline=0) for f in (fraction, 0.25, 0.75)
     )
-    peak = window_peak(traces.reshape(len(traces), -1, 10).mean(-1))
+    peak = peaks.window_peak(traces, CENTERS_MS)
     return np.column_stack([time, stop - start, peak, traces[:, 55:].mean(1)])
 
 
@@ -106,6 +118,7 @@ def run(root):
         _, tr = np.unique(tr, return_inverse=True)
         n = tr.max() + 1
         w = np.vstack([np.ones(n), rng.multinomial(n, np.ones(n) / n, 3000)])
+        half = rng.permuted(np.tile(np.arange(n) % 2, (len(w), 1)), axis=1)
         for label, (fraction, end_ms, isolated, own) in CHECKS.items():
             y = local if own else shared
             values = []
@@ -114,12 +127,23 @@ def run(root):
                 total = np.zeros((n, y.shape[1]))
                 np.add.at(total, tr[mask], y[mask])
                 ww = w if label == "main" else w[:1]
-                traces = (ww @ total) / (ww @ np.bincount(tr[mask], minlength=n))[
-                    :, None
-                ]
+                count = np.bincount(tr[mask], minlength=n)
+                traces = (ww @ total) / (ww @ count)[:, None]
                 if label == "main":
                     curves.setdefault(f.stem, []).append(traces[0])
-                values.append(measure(traces, fraction, end_ms))
+                split, _ = split_peak(total, count, ww, half[: len(ww)])
+                ones = np.ones((SPLITS, n))
+                point, bins = split_peak(total, count, ones, half[:SPLITS])
+                split[0] = np.nanmean(point)
+                if label in ("main", "local_baseline"):
+                    print(
+                        f"{label} {f.stem} {CONTEXTS[j]}: peak bin center",
+                        f"{peak_at(traces[0]) - 35} ms; halves of the trials:",
+                        f"{(bins < 20).sum()} of {bins.size} bins before 20 ms",
+                    )
+                values.append(
+                    np.column_stack([measure(traces, fraction, end_ms), split])
+                )
             for k, metric in enumerate(METRICS):
                 a, b = values[0][:, k], values[1][:, k]
                 delta = b - a

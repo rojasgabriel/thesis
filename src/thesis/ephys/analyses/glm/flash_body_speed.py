@@ -30,11 +30,12 @@ Estimates:
 Sessions: the main session of each mouse (`SESSIONS`).
 
 Measure: early response, the standard window peak (`flash_exit_approach.around`:
-raw mean over the 10-ms bins within 20 ms of the largest raw 10-ms bin, search
-20 to 120 ms after the flash); one half of the units sets the bin, the other half is
+raw mean from -10 to +10 ms around the center of the largest raw 10-ms bin, search
+in `peaks.PEAK_MS`); one half of the units sets the bin, the other half is
 measured. The response by speed in the figure (no model) takes the bin from all
-units and events. Flashes: gap before the flash >=160 ms; the printed check
-uses >=120 ms.
+units and events (`by_speed`; printed with the check on halves of the trials).
+Printed checks of the bin choice: `flash_exit_approach.PICKS`. Flashes: gap
+before the flash >=160 ms; the printed check uses >=120 ms.
 Sampling unit: the mouse. Intervals of one mouse resample trials (`DRAWS`) and do
 the matching again each time. Figure: each mouse is a light marker; the mean of
 the mice +- SEM between mice is shown where every mouse has the point (bins with
@@ -56,11 +57,15 @@ from thesis.ephys.analyses.glm.flash_exit_approach import (
     BUMP,
     KEEP,
     MIN_SLOTS,
+    PICKS,
     all_mice,
     around,
     dummies,
+    empty_steps,
+    interval,
     kept,
     load,
+    pairs,
     peak_at,
 )
 from thesis.ephys.analyses.glm.flash_turn_side import PERIODS, N, design, measures
@@ -104,8 +109,21 @@ def speed_terms(flash, post, speed, weights, name):
     return np.empty((len(flash), 0))
 
 
-def analyze(events, halves, weights, side, rate, speed, draws, rng, models=MODELS):
-    """Return for each model: draw x (in-port, post left, post right, slope in-port, slope post)."""
+def analyze(
+    events,
+    whole,
+    halves,
+    weights,
+    side,
+    rate,
+    speed,
+    draws,
+    rng,
+    pick="units",
+    models=MODELS,
+):
+    """Return for each model: draw x (in-port, post left, post right, slope in-port,
+    slope post, share of peak bins before 20 ms)."""
     ids = np.unique(events[:, 0] * 1e5 + events[:, 1], return_inverse=True)[1]
     by_session = [np.unique(ids[events[:, 0] == s]) for s in np.unique(events[:, 0])]
     flash, post = events[:, 4], (events[:, 6] >= 0).astype(float)
@@ -123,48 +141,69 @@ def analyze(events, halves, weights, side, rate, speed, draws, rng, models=MODEL
                 np.add.at(copies, rng.choice(k, len(k)), 1)
             w = weights * copies[ids]
         for m, x in designs.items():
-            v = matched(w, flash, post, speed) if m == "matched speed" else w
-            xw = x * v[:, None]
-            pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True) @ xw.T
             out = []
-            for pair in halves if d == 0 else halves[[d % len(halves)]]:
-                beta = [pinv @ h for h in pair]
+            splits = halves if d == 0 else halves[[d % len(halves)]]
+            for pair in pairs(pick, splits, whole, w, events, rng):
+                beta = []
+                for a, (h, v) in enumerate(pair):
+                    # The fit has the same weights for both, but not for halves of trials.
+                    if a == 0 or pick == "trials":
+                        if m == "matched speed":
+                            v = matched(v, flash, post, speed)
+                        xw = x * v[:, None]
+                        pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True)
+                        pinv = pinv @ xw.T
+                    beta.append(pinv @ h)
                 steps = [b[: 2 * N].reshape(2, N, -1) for b in beta]
                 for a in (0, 1):
                     got = measures(steps[a], steps[1 - a])[0]
+                    if pick == "trials":
+                        got[empty_steps(events, pair[1 - a][1], side)] = np.nan
                     at = peak_at(steps[a][:, PERIODS["post-exit"]].mean((0, 1)))
                     slope = around(beta[1 - a][-2:], at) if m == "slopes" else [0, 0]
-                    after = got[:, PERIODS["post-exit"]].mean(1)
-                    out.append([got[:, PERIODS["in-port"]].mean(), *after, *slope])
-            values[m].append(np.mean(out, 0))
+                    after = np.nanmean(got[:, PERIODS["post-exit"]], 1)
+                    before = np.nanmean(got[:, PERIODS["in-port"]])
+                    out.append([before, *after, *slope, at - 35 < 20])
+            values[m].append(np.nanmean(out, 0))
     return {m: np.array(v) for m, v in values.items()}
 
 
-def by_speed(events, whole, weights, speed, draws, rng):
+def by_speed(events, whole, weights, speed, draws, rng, pick="units"):
     """Return flash - empty slot (draw x period x speed bin) in the early window, no model."""
     flash, post = events[:, 4] == 1, events[:, 6] >= 0
-    mean = [
-        np.average(
-            whole[post & (flash == f)], axis=0, weights=weights[post & (flash == f)]
-        )
-        for f in (1, 0)
-    ]
-    at = peak_at(mean[0] - mean[1])
-    y = around(whole, at)
     ids = np.unique(events[:, 0] * 1e5 + events[:, 1], return_inverse=True)[1]
     ok = (speed >= SHOWN[0]) & (speed < SHOWN[-1])
     cell = (np.digitize(speed, SHOWN) - 1) * 4 + post * 2 + flash
     n, size = 4 * (len(SHOWN) - 1), ids.max() + 1
+
+    def bin_at(w):
+        on, off = (
+            np.average(whole[k], axis=0, weights=w[k])
+            for k in (post & flash, post & ~flash)
+        )
+        return peak_at(on - off)
+
+    def value(y, w):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = np.bincount(cell[ok], (w * y)[ok], n) / np.bincount(cell[ok], w[ok], n)
+        m = m.reshape(-1, 2, 2)
+        return (m[..., 1] - m[..., 0]).T
+
+    counts = np.bincount(cell[ok & flash], minlength=n).reshape(-1, 2, 2)[..., 1].T
+    if pick == "trials":
+        out = [
+            value(around(whole, bin_at(pair[a][1])), pair[1 - a][1])
+            for pair in pairs(pick, None, whole, weights, events, rng)
+            for a in (0, 1)
+        ]
+        return np.nanmean(out, 0)[None], counts
+    y = around(whole, bin_at(weights))
     out = []
     for d in range(draws + 1):
         w = weights * (
             np.bincount(rng.integers(size, size=size), minlength=size)[ids] if d else 1
         )
-        with np.errstate(invalid="ignore", divide="ignore"):
-            m = np.bincount(cell[ok], (w * y)[ok], n) / np.bincount(cell[ok], w[ok], n)
-        m = m.reshape(-1, 2, 2)
-        out.append((m[..., 1] - m[..., 0]).T)
-    counts = np.bincount(cell[ok & flash], minlength=n).reshape(-1, 2, 2)[..., 1].T
+        out.append(value(y, w))
     return np.array(out), counts
 
 
@@ -197,7 +236,8 @@ def pose_check(f, speed):
 
 
 def mouse_job(args):
-    mouse, files, min_slots, local = args
+    mouse, files, min_slots, local, pick = args
+    draws = DRAWS if pick == "units" else 0
     rng = np.random.default_rng(int(mouse[3:]))
     events, whole, halves, weights = load(files, rng, min_slots, local)
     side, rate, speed, fast, check = [], [], [], [], []
@@ -228,13 +268,15 @@ def mouse_job(args):
     done = {
         "movement time": analyze(
             events[used],
+            whole[used],
             halves[:, :, used],
             weights[used],
             side[used],
             rate[used],
             fast[used],
-            DRAWS,
+            draws,
             rng,
+            pick,
             ["no speed", "slopes"],
         )
     }
@@ -275,13 +317,15 @@ def mouse_job(args):
         )
         done["body speed"] = analyze(
             events[k],
+            whole[k],
             halves[:, :, k],
             weights[k],
             side[k],
             rate[k],
             speed[k],
-            DRAWS,
+            draws,
             rng,
+            pick,
         )
         s = np.isfinite(speed)
         table = pd.DataFrame(
@@ -298,17 +342,20 @@ def mouse_job(args):
             .quantile([0.25, 0.5, 0.75])
             .unstack()
         )
-        tuning = by_speed(events[k], whole[k], weights[k], speed[k], DRAWS, rng)
+        tuning = by_speed(events[k], whole[k], weights[k], speed[k], draws, rng, pick)
     return mouse, info, done, curve, tuning
 
 
 def report(done):
     rows = []
-    for mouse, info, result, *_ in done:
+    for mouse, info, result, _, tuning in done:
         print(mouse, info)
+        if tuning is not None:
+            print("  response by speed (in-port, post-exit):", tuning[0][0].round(2))
         for source, models in result.items():
             for m, v in models.items():
-                port, left, right, slope_in, slope_post = v.T
+                port, left, right, slope_in, slope_post, soon = v.T
+                print(f"  {source}, {m}: {soon[0]:.0%} of peak bins before 20 ms")
                 items = {
                     "in-port": port,
                     "post-exit": (left + right) / 2,
@@ -333,7 +380,7 @@ def report(done):
                             m,
                             what,
                             x[0],
-                            *np.percentile(x[1:], [2.5, 97.5]),
+                            *interval(x[1:]),
                         ]
                     )
     df = pd.DataFrame(rows, columns="mouse source model what value lo hi".split())
@@ -444,10 +491,11 @@ def synthetic(seed):
         y = base + (flash * size)[:, None] * bump
         halves = np.array([[y + 0.5 * rng.standard_normal(y.shape) for _ in "ab"]])
         halves -= halves[..., :40].mean(-1, keepdims=True)
-        got = analyze(events, halves, np.ones(n), side, rate, speed, 0, rng)
+        ones = np.ones(n)
+        got = analyze(events, y, halves, ones, side, rate, speed, 0, rng)
         out.append(
             [got[m][0, 1:3].mean() - got[m][0, 0] for m in MODELS[:3]]
-            + got["slopes"][0, 3:].tolist()
+            + got["slopes"][0, 3:5].tolist()
         )
     return out
 
@@ -476,14 +524,17 @@ def run(root):
     with Pool(4) as pool:
         demo(pool)
         jobs = [(m, [f for f in files if f.stem.startswith(m)]) for m in mice]
-        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False) for j in jobs])
+        done = pool.map(mouse_job, [(*j, MIN_SLOTS, False, "units") for j in jobs])
         df = report(done)
         df.to_csv(root / "body_speed.csv", index=False)
         plot(root, done, df)
         print("\ncheck: gaps >=120 ms (the earlier rule)")
-        report(pool.map(mouse_job, [(*j, 3, False) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, 3, False, "units") for j in jobs]))
         print("\ncheck: baseline = the 40 ms before each flash")
-        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True) for j in jobs]))
+        report(pool.map(mouse_job, [(*j, MIN_SLOTS, True, "units") for j in jobs]))
+        for pick, label in PICKS.items():
+            print(f"\ncheck: {label}")
+            report(pool.map(mouse_job, [(*j, MIN_SLOTS, False, pick) for j in jobs]))
 
 
 if __name__ == "__main__":
