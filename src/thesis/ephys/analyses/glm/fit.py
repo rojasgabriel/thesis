@@ -493,8 +493,10 @@ def _init_worker(
     fold masks with every job instead would ship about 4 GB across 168 units.
     """
     # Leave CPU time for interactive work, including when a single worker is used.
+    # Not in a Slurm job: Slurm already reserves its cores, and nice 10 on a
+    # loaded node gives each worker only about 5-10 % of a core.
     priority = os.getpriority(os.PRIO_PROCESS, 0)
-    if priority < 10:
+    if "SLURM_JOB_ID" not in os.environ and priority < 10:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
     prepared = _load_windows(windows)
     valid = _valid_bin_mask(prepared)
