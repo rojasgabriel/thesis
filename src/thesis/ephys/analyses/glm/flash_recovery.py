@@ -13,9 +13,10 @@ center exit), so the task period does not change with the gap.
   flash before, rounded to the 40-ms flash slot (`dmat.FLASH_SLOT_S`); gaps of
   `LONGEST_GROUP` slots or more are one group, at their median gap. The first
   flash of a trial (no flash before) is its own group, the recovered level.
-- Response: the trial mean in 1-ms bins, the window peak from 30 to 120 ms
-  after the flash (`peaks.window_peak`, the mean over ±10 ms around the
-  largest bin; since 2026-11-15, the largest bin before) minus the
+- Response: the trial mean in 1-ms bins, the window peak from 0 to 120 ms
+  after the flash (`peaks.split_half_peak`: the mean over ±10 ms around the
+  largest 10-ms bin, found in one half of the trials and measured in the other
+  half; since 2026-11-15, the largest bin before) minus the
   pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
   flash of the trial, the same for all groups; Gabriel, 2026-12-17), divided
   by the mean observed rate of the unit over all valid bins. The JSON gives
@@ -58,7 +59,7 @@ import matplotlib.pyplot as plt
 from thesis.ephys.analyses.glm import dmat
 from thesis.ephys.analyses.glm.fit import build_unit_counts
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
-from thesis.ephys.analyses.glm.peaks import LAGS_MS, load_excited_units, window_peak
+from thesis.ephys.analyses.glm.peaks import LAGS_MS, load_excited_units, split_half_peak
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
     CONCEPT_COLORS,
@@ -124,20 +125,22 @@ def session_peaks(session: str, units: list[int]) -> tuple[np.ndarray, ...]:
     valid = dmat._valid_bin_mask(prepared)
     windows, gaps_of = flash_windows(prepared, trials)
     keys = sorted(k for k in windows if len(windows[k]) >= MIN_FLASHES)
+    rows = {k: np.asarray(windows[k]) for k in keys}
+    n_bins = len(prepared["relative_centers"])
     peaks, checks = [], []
     for unit_id in units:
         counts = build_unit_counts(
             prepared["alignments"], table.loc[unit_id, "spike_times_s"]
         )
         scale = (counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)
-        traces = np.array(
+        flashes = [counts[rows[k]] / dmat.BINWIDTH_S / scale for k in keys]
+        peak = np.array(
             [
-                (counts[np.asarray(windows[k])] / dmat.BINWIDTH_S / scale).mean(0)
-                for k in keys
+                split_half_peak(f, rows[k][:, 0] // n_bins, LAGS_MS + 0.5)
+                for k, f in zip(keys, flashes, strict=True)
             ]
         )
-        peak = window_peak(traces, LAGS_MS + 0.5)
-        traces = traces.reshape(len(keys), -1, 10).mean(-1)
+        traces = np.array([f.mean(0).reshape(-1, 10).mean(-1) for f in flashes])
         # the pre-stimulus level (first flash, -40 to 0 ms); the check: each group
         peaks.append(peak - traces[keys.index(np.inf), BASELINE].mean())
         checks.append(peak - traces[:, BASELINE].mean(-1))

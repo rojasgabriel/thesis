@@ -40,8 +40,9 @@ then units).
   (session, group, flashes).
 - Response (as `flash_recovery.py`): the trial-mean rate in 1-ms bins,
   divided by the mean rate of the unit over all valid bins; the window peak
-  (`peaks.window_peak`: the mean within 10 ms of the largest bin from 30 to
-  120 ms) minus the pre-stimulus level of the unit (the mean from -40 to 0 ms
+  (`peaks.split_half_peak`: the mean within 10 ms of the largest 10-ms bin
+  from 0 to 120 ms, found in one half of the trials and measured in the other
+  half) minus the pre-stimulus level of the unit (the mean from -40 to 0 ms
   before the first flash of the trial; Gabriel, 2026-12-17), the same for all
   groups. The JSON also gives the check "40 ms before each flash": the peak
   minus the mean of the same group from -40 to 0 ms (the measure until
@@ -91,7 +92,7 @@ from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE, MIN_FLASHES
 from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ
 from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
-from thesis.ephys.analyses.glm.peaks import LAGS_MS, window_peak
+from thesis.ephys.analyses.glm.peaks import LAGS_MS, split_half_peak
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
     FIGURE_STYLE,
@@ -165,7 +166,8 @@ def session_groups(session: str, bin_ms: int) -> dict:
     inside = (columns >= 0).all(1) & (columns < n_bins).all(1)
     flat = rows[:, None] * n_bins + np.clip(columns, 0, n_bins - 1)
     inside &= valid[flat].all(1)
-    flat, period, slots, since_first = (
+    trial, flat, period, slots, since_first = (
+        rows[inside],
         flat[inside],
         period[inside],
         slots[inside],
@@ -200,7 +202,7 @@ def session_groups(session: str, bin_ms: int) -> dict:
         for k, mask in used.items():
             trace = windows[mask].mean(0)
             binned = trace.reshape(-1, 10).mean(-1)
-            peak = window_peak(trace, LAGS_MS + 0.5)
+            peak = split_half_peak(windows[mask], trial[mask], LAGS_MS + 0.5)
             row[k] = float(peak - prestim)
             row[k, CHECK] = float(peak - binned[BASELINE].mean())
             trace_row[k] = trace

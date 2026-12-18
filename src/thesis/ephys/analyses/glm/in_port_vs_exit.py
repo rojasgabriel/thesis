@@ -28,8 +28,9 @@ measured in the window of the observed response.
   still gives each class. The units of all mice are pooled; the units of each
   mouse are in the JSON.
 - Measure: rate ÷ the mean rate of the unit (`checks`), 10-ms bins. The
-  response is the window peak of `checks` (`peaks.window_peak`: the mean
-  within ±10 ms of the largest 10-ms bin from 30 to 120 ms) minus the
+  response is the window peak of `checks` (`peaks.split_half_peak`: the mean
+  within ±10 ms of the largest 10-ms bin from 0 to 120 ms, found in one half
+  of the trials and measured in the other half) minus the
   pre-stimulus level of the unit (the mean from -40 to 0 ms before the first
   flash of the trial; Gabriel, 2026-12-17), the same for both periods, so a
   higher rate before the flash after the exit stays in the comparison. Until
@@ -97,7 +98,6 @@ from thesis.ephys.analyses.glm.checks import (
     OUT,
 )
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE
-from thesis.ephys.analyses.glm.peaks import window_peak
 from thesis.plotting import (
     FIGURE_STYLE,
     OBSERVED_COLOR,
@@ -130,7 +130,7 @@ SOURCES = ("observed", "model")  # index in the traces of `checks`
 
 
 def response(unit, key, source: int = 0, reference="first flash") -> float:
-    """The window peak of the flashes of `key`.
+    """The split-half window peak (`checks`) of the flashes of `key`.
 
     `source` 0 is the observed trace, 1 the model prediction, measured in the
     window of the observed trace. The baseline is the mean from -40 to 0 ms of
@@ -138,8 +138,7 @@ def response(unit, key, source: int = 0, reference="first flash") -> float:
     level; `key` gives the check "40 ms before each flash"). NaN without
     `MIN_FLASHES` flashes in either.
     """
-    traces = unit["trace", key]
-    peak = window_peak(traces[source], CENTERS_MS, latency_from=traces[0])
+    peak = unit["split-half peak", key][source]
     baseline = unit["trace", reference][source]
     return float(peak - baseline[BASELINE].mean())
 
@@ -153,8 +152,8 @@ def main() -> None:
     unit_label = "spikes/s" if hz else "firing rate ÷ mean"
     name = "in_port_vs_exit_hz" if hz else "in_port_vs_exit"
     data = pickle.loads((OUT / model / "checks_units.pkl").read_bytes())
-    if "mean_rate_hz" not in data[0]["units"][0]:
-        raise SystemExit(f"Rerun checks for {model}: no values of all units.")
+    if ("split-half peak", "first flash") not in data[0]["units"][0]:
+        raise SystemExit(f"Rerun checks for {model}: no split-half peaks.")
     mice = [d["subject"] for d in data]
 
     # values[source, panel][class] = one (unit, 2) array per mouse: in port,

@@ -36,15 +36,18 @@ measure, and each comparison is paired by unit.
   later flash in the port, a flash at or after the center exit. A flash in
   the port is used only if its window (-40 to 120 ms) ends before the exit,
   and a flash after the exit only if it is in the valid bins
-  (`flash_recovery.flash_windows`). Window peak = `peaks.window_peak` (the
-  mean within ±10 ms of the largest 10-ms bin from 30 to 120 ms) minus the
+  (`flash_recovery.flash_windows`). Window peak = the mean within ±10 ms of
+  the largest 10-ms bin from 0 to 120 ms, found in one half of the trials and
+  measured in the other half (`peaks.split_half_peak`), minus the
   pre-stimulus level of the unit: the mean from -40 to 0 ms of its
   first-flash trace (before the first flash of the trial), the observed and
   the predicted trace each minus its own level, so that an error of the
   level stays out of the comparison of the responses. The prediction is
-  measured in the window of the observed peak. JSON "flash_peak, 40 ms before
-  each flash": the check with the mean from -40 to 0 ms of the same flashes
-  (the measure until 2026-12-17).
+  measured in the window of the observed peak. JSON checks: "40 ms before each
+  flash": with the mean from -40 to 0 ms of the same flashes (the measure
+  until 2026-12-17); "same trials": the peak found and measured on all trials,
+  which noise makes too large; "model peak in its own window": the predicted
+  peak at its own time, so that a model that is late does not read as small.
 - d: the same peak of the later in-port flashes by the gap from the flash
   before (the groups of `flash_recovery.py`: 40-ms slots, 280 ms or more in
   one group), and the first flash. Adaptation = peak after a short gap minus
@@ -121,6 +124,7 @@ from thesis.ephys.analyses.glm.models import OUT
 from thesis.ephys.analyses.glm.peaks import (
     load_excited_units,
     load_suppressed_units,
+    split_half_peak,
     window_peak,
 )
 from thesis.ephys.analyses.glm.residual_timing import SPAN, realign
@@ -148,6 +152,8 @@ RESIDUAL_WINDOWS = {  # (alignment, start s, stop s)
 }
 CATEGORIES = ("first flash", "later flash in port", "flash after exit")
 CHECK = "peak, 40 ms before each flash"  # the baseline until 2026-12-17
+SAME = "peak, same trials"
+OWN = "peak, model peak in its own window"
 GAP_KEYS = (1, 2, 3, 4, 5, 6, 7, np.inf)  # 40-ms slots; 7 = 280 ms or more
 SHORT, LONG = 2, 7  # 80 ms against 280 ms or more
 LONG_GAP_SLOTS = 5  # 200 ms or more: the later flashes in one long-gap group
@@ -175,19 +181,24 @@ def block(values, width):
     return values[..., :stop].reshape(*values.shape[:-1], -1, width).sum(-1)
 
 
-def flash_peaks(y, mu, rows):
-    """Return the observed and predicted traces (10-ms bins) and window peaks."""
+def flash_peaks(y, mu, rows, trial):
+    """Return the observed and predicted traces (10-ms bins) and split-half peaks.
+
+    Peaks, no baseline subtracted: observed, predicted in the window of the
+    observed peak, predicted in its own window.
+    """
     if len(rows) < MIN_FLASHES:
-        return np.full((2, len(CENTERS_MS)), np.nan), np.full(2, np.nan)
-    traces = np.stack([v[rows].mean(0).reshape(-1, 10).mean(-1) for v in (y, mu)])
-    peaks = window_peak(traces, CENTERS_MS, latency_from=traces[0]) - traces[
-        :, BASELINE
-    ].mean(-1)
-    return traces, peaks
+        return np.full((2, len(CENTERS_MS)), np.nan), np.full(3, np.nan)
+    y, mu = (v[rows].reshape(len(rows), -1, 10).mean(-1) for v in (y, mu))
+    peaks = [
+        split_half_peak(v, trial, CENTERS_MS, source)
+        for v, source in ((y, y), (mu, y), (mu, mu))
+    ]
+    return np.stack([y.mean(0), mu.mean(0)]), np.array(peaks)
 
 
 def rebase(data) -> None:
-    """Set every flash peak to its window peak minus the pre-stimulus level.
+    """Set every flash peak to its split-half peak minus the pre-stimulus level.
 
     The level is the mean from -40 to 0 ms of the first-flash trace of the
     unit (before the first flash of the trial), observed and model each its
@@ -199,10 +210,11 @@ def rebase(data) -> None:
         for u in d["units"]:
             level = u["trace", "first flash"][:, BASELINE].mean(-1)
             for key in [k[1] for k in u if isinstance(k, tuple) and k[0] == "trace"]:
-                traces = u["trace", key]
-                peak = window_peak(traces, CENTERS_MS, latency_from=traces[0])
-                u["peak", key] = peak - level
-                u[CHECK, key] = peak - traces[:, BASELINE].mean(-1)
+                traces, peak = u["trace", key], u["split-half peak", key]
+                u["peak", key] = peak[:2] - level
+                u[OWN, key] = peak[[0, 2]] - level
+                u[CHECK, key] = peak[:2] - traces[:, BASELINE].mean(-1)
+                u[SAME, key] = window_peak(traces, CENTERS_MS, traces[0]) - level
 
 
 def session(model: str, name: str) -> dict:
@@ -341,8 +353,8 @@ def session(model: str, name: str) -> dict:
         flat_scored = scored.ravel()
         for key, rows in windows.items():
             rows = rows[flat_scored[rows].all(1)]
-            values["trace", key], values["peak", key] = flash_peaks(
-                flat_y, flat_mu, rows
+            values["trace", key], values["split-half peak", key] = flash_peaks(
+                flat_y, flat_mu, rows, rows[:, 0] // n_bins
             )
         units.append(values)
     return {
@@ -454,8 +466,12 @@ def report(model: str, data) -> dict:
         "flash_peak": {
             key: paired(data, lambda u, key=key: u["peak", key]) for key in CATEGORIES
         },
-        "flash_peak, 40 ms before each flash": {
-            key: paired(data, lambda u, key=key: u[CHECK, key]) for key in CATEGORIES
+        **{
+            f"flash_{check}": {
+                key: paired(data, lambda u, k=key, c=check: u[c, k])
+                for key in CATEGORIES
+            }
+            for check in (CHECK, SAME, OWN)
         },
         "gap_peak": {
             f"{40 * k:.0f} ms" if np.isfinite(k) else "first flash": paired(

@@ -8,7 +8,9 @@ on the previous IFI in 40-ms slots, including the long tail. Baseline: the
 pre-stimulus level of each unit, -40 to 0 ms before the trial-first flash
 (Gabriel, 2026-12-17); -40 to 0 ms before the current flash is the check
 "40 ms before each flash" ("Local" in the code). Units are paired observations
-nested in mice. The mouse-average PSTHs weight each mouse equally after
+nested in mice. Peak of a unit: `peaks.window_peak` (largest 10-ms bin from 0 to
+120 ms, +-10 ms), found in one random half of the trials and measured in the other
+half. The mouse-average PSTHs weight each mouse equally after
 unit averaging and show individual mice for groups with at least two mice.
 The four-mouse comparison retains all nonempty groups for 40, 80 and 120 ms,
 with trial bootstrap intervals conditional on these mice. As a sensitivity check,
@@ -31,9 +33,9 @@ from thesis.ephys.analyses.glm.flash_by_ifi import (
     IFIS,
     MIN_RATE_HZ,
     OUT,
-    window_peak,
 )
 from thesis.ephys.analyses.glm.flash_recovery import MIN_FLASHES
+from thesis.ephys.analyses.glm.peaks import window_peak
 
 CACHE = Path("results/flash_events.npz")
 
@@ -139,13 +141,20 @@ def summarize(events, counts, rate, rng):
     output = {}
     for label, w in masks.items():
         avg = w / w.sum(1, keepdims=True)
-        psth = (avg @ traces.reshape(len(trial), -1)).reshape(2, len(rate), -1)
-        peak = window_peak(psth, CENTERS_MS)
         # Keep simultaneous neurons and every flash on a trial in the same half.
         a, b = [h[:, None, :] * avg for h in (half, ~half)]
         for split in (a, b):
             assert np.all(split.sum(2) > 0)
             split /= split.sum(2, keepdims=True)
+        # The peak of each unit, found in one half and measured in the other.
+        a_psth, b_psth = [
+            (s @ traces.reshape(len(trial), -1)).reshape(*s.shape[:2], len(rate), -1)
+            for s in (a, b)
+        ]
+        peak = (
+            window_peak(a_psth, CENTERS_MS, latency_from=b_psth)
+            + window_peak(b_psth, CENTERS_MS, latency_from=a_psth)
+        ).mean(0) / 2
         for name, base, response in [
             ("Shared", prestim, fixed),
             ("Local", avg @ local, fixed - local),
