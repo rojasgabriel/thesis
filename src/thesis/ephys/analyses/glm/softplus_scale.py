@@ -56,6 +56,23 @@ grid and the check on 2026-12-18.
   - Kernels are in units of the linear predictor and are not comparable across
     scales; only the sign of post-exit minus in-port is.
 
+Decision (Gabriel, 2026-12-19): the model keeps the exponential link, and the
+methods state this result. Text for the methods:
+
+    The model has an exponential link. We compared it with a softplus link,
+    count = s log(1 + exp(x)), with s = 0.5, 1, 2 or 4 times the mean count of
+    the unit, in 145 units of two mice (GRB064 90, GRB068 55). The scale, or
+    the exponential, was chosen on the inner training trials of each fold. The
+    chosen link predicted the held-out spikes slightly better (+0.0069
+    bits/spike [+0.0041, +0.0173], about 1.6%; 118 of 145 units). In the 0 to
+    120 ms after the flashes the links did not differ (the intervals include
+    0). The scale was poorly identified in single units: for the median unit, 3
+    of the 5 links were not separate. One result depends on the link: with the
+    in-port flash kernel after the exit, the post-exit increase of the flash
+    response at the observed peak time was +0.061 [+0.024, +0.143] of the mean
+    firing rate with the exponential and +0.037 [+0.001, +0.075] with the
+    chosen link (observed: +0.121 [+0.040, +0.158]).
+
     THESIS_GLM_MODEL=M5 uv run python -m thesis.ephys.analyses.glm.softplus_scale \\
         check --session GRB068_20261123_161832
     ... predict --session GRB068_20261123_161832 --scale chosen
