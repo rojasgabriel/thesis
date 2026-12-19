@@ -132,6 +132,7 @@ def load(files):
                     exit_ms=e[:, 5],
                     following=e[:, 4],
                     elapsed=e[:, 6] // 100,
+                    slot=np.rint(e[:, 6] / 40),
                     right=(side > 0).astype(int),
                     rate=rate,
                     speed=read_speed(f),
