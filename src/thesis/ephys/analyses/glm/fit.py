@@ -56,6 +56,18 @@ to `<fit dir>/block_folds/`, and the model selection of the random-fold fit
 a unit is skipped. A unit with fewer than two scored folds stops the run. The
 sampling unit is the unit. Population results are the median and IQR over units
 of each unit's fold mean.
+
+Link: the firing rate is exp(linear predictor), the canonical Poisson link.
+With THESIS_GLM_LINK=softplus it is log(1 + exp(linear predictor)), with the
+same design, penalty grid, splits and folds; the fits then go to
+`<units>_fit_me_softplus/` (`link_compare.py` compares the two). That softplus
+is on the expected spikes of a 1-ms bin and is almost the exponential at the
+firing rates of these units. THESIS_GLM_SOFTPLUS_SCALE=k puts the bend at k x
+the mean count of the unit in its fit rows: count = scale * log(1 + exp(linear
+predictor)) (McFarland, Cui and Butts 2013; Latimer, Rieke and Pillow 2019).
+The intercept is the offset and the weights absorb the slope; the exponential
+is the limit of a large scale. Fits go to `<units>_fit_me_softplus_x<k>/`
+(`softplus_scale.py`).
 """
 
 from __future__ import annotations
@@ -69,7 +81,8 @@ from pathlib import Path
 
 import numpy as np
 from damn.alignment import compute_spike_count
-from scipy.special import xlogy
+from scipy.optimize import minimize
+from scipy.special import expit, xlogy
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import PoissonRegressor
 
@@ -148,6 +161,90 @@ CV_INNER_FRACTION = 0.25
 # "block": contiguous folds of adjacent trials instead of random ones (module doc).
 BLOCK_FOLDS = os.environ.get("THESIS_GLM_FOLDS", "random") == "block"
 MAX_ITER = 500
+# "exp" (canonical) or "softplus" (module doc).
+LINK = os.environ.get("THESIS_GLM_LINK", "exp")
+if LINK not in ("exp", "softplus"):
+    raise ValueError(f"THESIS_GLM_LINK must be exp or softplus, not {LINK!r}.")
+# Softplus scale ÷ mean count of the unit; None: a scale of 1 count (module doc).
+SCALE = os.environ.get("THESIS_GLM_SOFTPLUS_SCALE")
+SCALE = None if SCALE is None else float(SCALE)
+if SCALE is not None and LINK != "softplus":
+    raise ValueError("THESIS_GLM_SOFTPLUS_SCALE needs THESIS_GLM_LINK=softplus.")
+LINK_SUFFIX = ("" if LINK == "exp" else f"_{LINK}") + (
+    "" if SCALE is None else f"_x{SCALE:g}"
+)
+TOL = 1e-4  # L-BFGS gradient tolerance of both links (the scikit-learn default)
+
+
+def softplus_scale(mean_count: float) -> float:
+    """Return the softplus scale (counts) of a unit with this mean count."""
+    return 1.0 if SCALE is None else SCALE * mean_count
+
+
+def inverse_link(eta: np.ndarray, scale: float | np.ndarray = 1.0) -> np.ndarray:
+    """Return the expected count of a linear predictor under `LINK`."""
+    return np.exp(eta) if LINK == "exp" else scale * np.logaddexp(0.0, eta)
+
+
+def link(mu: np.ndarray, scale: float | np.ndarray = 1.0) -> np.ndarray:
+    """Return the linear predictor of an expected count under `LINK`."""
+    return np.log(mu) if LINK == "exp" else np.log(np.expm1(mu / scale))
+
+
+class SoftplusPoissonRegressor:
+    """Poisson GLM with a softplus link and the objective of PoissonRegressor.
+
+    Minimizes mean(mu - y log mu) + alpha / 2 * |coef|^2 (unpenalized
+    intercept), the objective of `PoissonRegressor`, with the same L-BFGS
+    tolerances, so the penalty grid means the same thing for both links.
+    mu = scale * softplus(linear predictor).
+    """
+
+    def __init__(self, alpha: float, scale: float = 1.0):
+        self.alpha, self.scale = alpha, scale
+        self.coef_ = None
+        self.intercept_ = None
+
+    def set_params(self, alpha: float) -> SoftplusPoissonRegressor:
+        self.alpha = alpha
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.scale * np.logaddexp(0.0, X @ self.coef_ + self.intercept_)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> SoftplusPoissonRegressor:
+        y = np.asarray(y, dtype=float)
+        n = len(y)
+
+        def objective(w):
+            eta = X @ w[1:] + w[0]
+            mu = self.scale * np.logaddexp(0.0, eta)
+            loss = np.mean(mu - xlogy(y, mu)) + 0.5 * self.alpha * w[1:] @ w[1:]
+            g = (1.0 - y / mu) * self.scale * expit(eta) / n
+            grad = np.concatenate(([g.sum()], X.T @ g + self.alpha * w[1:]))
+            return loss, grad
+
+        if self.coef_ is None:  # start from the constant rate
+            start = np.zeros(X.shape[1] + 1)
+            start[0] = np.log(np.expm1(max(y.mean(), 1e-12) / self.scale))
+        else:  # warm start
+            start = np.concatenate(([self.intercept_], self.coef_))
+        result = minimize(
+            objective,
+            start,
+            jac=True,
+            method="L-BFGS-B",
+            options={
+                "maxiter": MAX_ITER,
+                "maxls": 50,
+                "gtol": TOL,
+                "ftol": 64 * np.finfo(float).eps,
+            },
+        )
+        if result.status != 0:
+            raise RuntimeError(f"softplus fit did not converge: {result.message}")
+        self.intercept_, self.coef_ = float(result.x[0]), result.x[1:]
+        return self
 
 
 def build_unit_counts(alignments: np.ndarray, spike_times: np.ndarray) -> np.ndarray:
@@ -247,14 +344,31 @@ def fit_poisson_at_alpha(
     y: np.ndarray,
     alpha: float,
     warm_model: PoissonRegressor | None = None,
+    scale: float | None = None,
 ) -> PoissonRegressor:
-    """Fit one unclipped canonical Poisson GLM and require LBFGS convergence."""
+    """Fit one unclipped Poisson GLM (link `LINK`) and require LBFGS convergence.
+
+    `scale`: `softplus_scale` of the unit; needed when `SCALE` is set.
+    """
+    if LINK == "softplus":
+        if scale is None and SCALE is not None:
+            raise ValueError("This analysis does not support a softplus scale.")
+        scale = 1.0 if scale is None else scale
+        model = warm_model.set_params(alpha) if warm_model else None
+        try:
+            model = (model or SoftplusPoissonRegressor(alpha, scale)).fit(X, y)
+        except RuntimeError as error:
+            raise RuntimeError(f"alpha={alpha:g}: {error}") from None
+        if not np.isfinite(model.coef_).all() or not np.isfinite(model.intercept_):
+            raise RuntimeError("Poisson fit returned non-finite coefficients.")
+        return model
     if warm_model is None:
         model = PoissonRegressor(
             alpha=alpha,
             fit_intercept=True,
             solver="lbfgs",
             max_iter=MAX_ITER,
+            tol=TOL,
             warm_start=True,
         )
     else:
@@ -277,6 +391,7 @@ def fit_poisson_alpha_path(
     y_train: np.ndarray,
     X_validation: np.ndarray,
     y_validation: np.ndarray,
+    scale: float | None = None,
 ) -> tuple[PoissonRegressor, dict]:
     """Select the L2 penalty with the lowest validation loss on a fixed grid.
 
@@ -294,12 +409,12 @@ def fit_poisson_alpha_path(
             nearest = min(models, key=lambda value: abs(np.log(value / alpha)))
             warm_model = copy.deepcopy(models[nearest])
         try:
-            model = fit_poisson_at_alpha(X_train, y_train, alpha, warm_model)
+            model = fit_poisson_at_alpha(X_train, y_train, alpha, warm_model, scale)
         except RuntimeError:
             if warm_model is None:
                 continue
             try:
-                model = fit_poisson_at_alpha(X_train, y_train, alpha)
+                model = fit_poisson_at_alpha(X_train, y_train, alpha, scale=scale)
             except RuntimeError:
                 continue
         models[alpha] = model
@@ -354,7 +469,11 @@ def _selection_for_unit(
     for count in (0, *VIDEO_COMPONENT_COUNTS):
         design = _design_with_history(common, history, base_columns + count)
         model, path = fit_poisson_alpha_path(
-            design[train], counts[train], design[validation], counts[validation]
+            design[train],
+            counts[train],
+            design[validation],
+            counts[validation],
+            softplus_scale(fit_mean),
         )
         validation_metrics = poisson_metrics(
             counts[validation], model.predict(design[validation]), fit_mean
@@ -385,7 +504,8 @@ def _final_task(job: dict) -> dict:
     design = _design_with_history(
         _SHARED["common"], history, job["common_columns"], rows
     )
-    model = fit_poisson_at_alpha(design, counts[rows], job["alpha"])
+    scale = softplus_scale(float(counts[rows].mean()))
+    model = fit_poisson_at_alpha(design, counts[rows], job["alpha"], scale=scale)
     folds = job["cross_validated"]
     record = {
         "unit_id": job["unit_id"],
@@ -400,6 +520,8 @@ def _final_task(job: dict) -> dict:
         "cross_validated_deviance_explained_sem": folds["deviance_explained_sem"],
         "cross_validated_bits_per_spike": folds["bits_per_spike_mean"],
         "folds_scored": folds["folds_scored"],
+        "link": LINK,
+        "softplus_scale": scale,
     }
     return record
 
@@ -417,8 +539,10 @@ def _init_worker(
     fold masks with every job instead would ship about 4 GB across 168 units.
     """
     # Leave CPU time for interactive work, including when a single worker is used.
+    # Not in a Slurm job: Slurm already reserves its cores, and nice 10 on a
+    # loaded node gives each worker only about 5-10 % of a core.
     priority = os.getpriority(os.PRIO_PROCESS, 0)
-    if priority < 10:
+    if "SLURM_JOB_ID" not in os.environ and priority < 10:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
     prepared = _load_windows(windows)
     valid = _valid_bin_mask(prepared)
@@ -625,6 +749,7 @@ def _fold_fit_for_unit(
     if fit_mean <= 0:
         raise ValueError("Each unit must have at least one training spike.")
     history, _, _ = training_zscore(history, fit)
+    scale = softplus_scale(fit_mean)
     # Build each block of rows on its own, so the full-height design is never
     # materialized alongside its slices.
     _, path = fit_poisson_alpha_path(
@@ -632,17 +757,21 @@ def _fold_fit_for_unit(
         counts[train],
         _design_with_history(common, history, common_columns, inner),
         counts[inner],
+        scale,
     )
     model = fit_poisson_at_alpha(
         _design_with_history(common, history, common_columns, fit),
         counts[fit],
         path["best_alpha"],
+        scale=scale,
     )
     prediction = model.predict(
         _design_with_history(common, history, common_columns, test)
     )
     return {
         "alpha": path["best_alpha"],
+        "inner_mean_nll": min(path["validation_mean_nll"]),
+        "softplus_scale": scale,
         "fit_mean_count": fit_mean,
         "intercept": float(model.intercept_),
         "coefficients": model.coef_.tolist(),
@@ -690,6 +819,7 @@ def _fold_task(job: dict) -> dict:
         "deviance_explained_sem": float(deviance.std(ddof=1) / np.sqrt(len(deviance))),
         "bits_per_spike_mean": float(bits.mean()),
         "bits_per_spike_sem": float(bits.std(ddof=1) / np.sqrt(len(bits))),
+        "link": LINK,
     }
     return record
 
@@ -701,12 +831,14 @@ def crossvalidate(
     output_dir: Path,
     components: int,
     workers: int | None = None,
+    unit_ids: set[int] | None = None,
 ) -> None:
     """Score every trial once through k-fold cross-validation over trials.
 
     Folds are over whole trials, never bins, because bins inside a trial are
     correlated. The motion-energy PC count is fixed beforehand by `fit`, so
-    only each unit's penalty is chosen inside a fold.
+    only each unit's penalty is chosen inside a fold. `unit_ids`: only these
+    units of the set.
     """
     output_dir = output_dir / "block_folds" if BLOCK_FOLDS else output_dir
     prepared = _load_windows(windows)
@@ -723,6 +855,7 @@ def crossvalidate(
             "output": str(checkpoints / f"unit_{unit['unit_id']}_folds.json"),
         }
         for unit in analysis_units(prepared, unit_set)
+        if unit_ids is None or unit["unit_id"] in unit_ids
     ]
     checkpoints.mkdir(parents=True, exist_ok=True)
     print(
@@ -882,6 +1015,7 @@ def refit_final(
     output_dir: Path,
     components: int,
     workers: int | None = None,
+    unit_ids: set[int] | None = None,
 ) -> None:
     """Refit every unit on all valid trials, after cross-validation has run.
 
@@ -894,7 +1028,11 @@ def refit_final(
     prepared = _load_windows(windows)
     with design.with_suffix(".json").open() as handle:
         design_metadata = json.load(handle)
-    units = analysis_units(prepared, unit_set)
+    units = [
+        unit
+        for unit in analysis_units(prepared, unit_set)
+        if unit_ids is None or unit["unit_id"] in unit_ids
+    ]
     checkpoints = output_dir / "checkpoints"
     fold_records = {
         int(record["unit_id"]): record

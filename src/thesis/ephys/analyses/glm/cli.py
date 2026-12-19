@@ -24,7 +24,12 @@ from thesis.ephys.analyses.glm.dmat import (
     prepare_common_design,
     write_stimulus_windows,
 )
-from thesis.ephys.analyses.glm.fit import crossvalidate, fit_models, refit_final
+from thesis.ephys.analyses.glm.fit import (
+    LINK_SUFFIX,
+    crossvalidate,
+    fit_models,
+    refit_final,
+)
 from thesis.ephys.analyses.glm.models import OUT as MODELS_OUT
 
 PIPELINE = """\
@@ -77,7 +82,7 @@ class PoissonGLM:
         return self.root / "common_design_me.npy"
 
     def fit_dir(self, units: str) -> Path:
-        return self.root / f"{units}_fit_me"
+        return self.root / f"{units}_fit_me{LINK_SUFFIX}"
 
     def prepare(self, trials: Path | None = None) -> None:
         """Write the windows, the video features and the design.
