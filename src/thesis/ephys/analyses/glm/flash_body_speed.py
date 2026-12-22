@@ -144,7 +144,7 @@ def analyze(
             out = []
             splits = halves if d == 0 else halves[[d % len(halves)]]
             for pair in pairs(pick, splits, whole, w, events, rng):
-                beta = []
+                beta, used = [], []
                 for a, (h, v) in enumerate(pair):
                     # The fit has the same weights for both, but not for halves of trials.
                     if a == 0 or pick == "trials":
@@ -153,12 +153,14 @@ def analyze(
                         xw = x * v[:, None]
                         pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True)
                         pinv = pinv @ xw.T
+                    else:
+                        v = used[0]
+                    used.append(v)
                     beta.append(pinv @ h)
                 steps = [b[: 2 * N].reshape(2, N, -1) for b in beta]
                 for a in (0, 1):
                     got = measures(steps[a], steps[1 - a])[0]
-                    if pick == "trials":
-                        got[empty_steps(events, pair[1 - a][1], side)] = np.nan
+                    got[empty_steps(events, used[1 - a], side)] = np.nan
                     at = peak_at(steps[a][:, PERIODS["post-exit"]].mean((0, 1)))
                     slope = around(beta[1 - a][-2:], at) if m == "slopes" else [0, 0]
                     after = np.nanmean(got[:, PERIODS["post-exit"]], 1)

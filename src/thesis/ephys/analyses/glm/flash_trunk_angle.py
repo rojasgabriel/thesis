@@ -130,7 +130,7 @@ def analyze(events, whole, halves, weights, side, rate, pose, draws, rng, pick="
             out = []
             splits = halves if d == 0 else halves[[d % len(halves)]]
             for pair in pairs(pick, splits, whole, w, events, rng):
-                beta = []
+                beta, used = [], []
                 for a, (h, v) in enumerate(pair):
                     # The fit has the same weights for both, but not for halves of trials.
                     if a == 0 or pick == "trials":
@@ -139,6 +139,9 @@ def analyze(events, whole, halves, weights, side, rate, pose, draws, rng, pick="
                         xw = x * v[:, None]
                         pinv = np.linalg.pinv(xw.T @ x, rcond=1e-9, hermitian=True)
                         pinv = pinv @ xw.T
+                    else:
+                        v = used[0]
+                    used.append(v)
                     beta.append(pinv @ h)
                 for a in (0, 1):
                     select = beta[a][: 2 * N].reshape(2, N, -1)
@@ -148,9 +151,7 @@ def analyze(events, whole, halves, weights, side, rate, pose, draws, rng, pick="
                     if name == "slope":
                         out.append([*[around(beta[1 - a][-1], at)] * 2, soon])
                     else:
-                        if pick == "trials":
-                            none = empty_steps(events, pair[1 - a][1], side)
-                            got[0][none] = np.nan
+                        got[0][empty_steps(events, used[1 - a], side)] = np.nan
                         after = np.nanmean(got[0][:, PERIODS["post-exit"]], 1)
                         out.append([*after, soon])
             values[name].append(np.nanmean(out, 0))

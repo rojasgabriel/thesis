@@ -113,7 +113,9 @@ def run(root):
         )
         y = (data["spikes"] / data["rate"][:, None, None]).mean(0) * 1000
         session = next(s for s in SESSIONS if s.startswith(f.stem))
-        prestim = peaks.prestim_rate(root / "prestim" / f"{session}.npz").mean()
+        prestim = peaks.prestim_rate(root / "prestim" / f"{session}.npz")
+        assert len(prestim) == len(data["rate"]), f"{session}: prestim units differ"
+        prestim = prestim.mean()
         shared, local = y - prestim, y - y[:, :40].mean(1, keepdims=True)
         _, tr = np.unique(tr, return_inverse=True)
         n = tr.max() + 1

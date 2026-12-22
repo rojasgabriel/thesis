@@ -50,7 +50,7 @@ import numpy as np
 ROOT = Path("results")
 EDGES = np.arange(-300, 1401)
 LAGS = np.arange(-20, 120)  # the same as exit_controls
-GAP = 100
+GAP = 100  # ms; flashes are on a 40 ms grid, so this keeps gaps of >=120 ms
 
 
 def in_port(entries, exits, t):

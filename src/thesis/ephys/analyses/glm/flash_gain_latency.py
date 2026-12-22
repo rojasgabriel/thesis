@@ -6,17 +6,18 @@ inside one context that give a larger response are also earlier, and the
 post-exit flashes fall on the same amplitude-time curve as the in-port flashes.
 
 Comparison: in-port flashes (-480 to -40 ms from the center exit) against
-post-exit flashes (0 to 160 ms), each split by the gap before the flash (120,
-160-240, >=280 ms). The gap changes the response size inside each context.
-In every session x gap cell (four classes: 120, 160, 200-240, >=280 ms), the
-two contexts get the same total weight (`flash_exit_matched.balance`), so both
-contexts have the same mix of sessions; the 160 and 200-240 ms classes are then
-pooled, because some post-exit classes have only 5-15 flashes.
+post-exit flashes (0 to 160 ms), each split by the gap before the flash
+(160-240, >=280 ms; the 120 ms gap is only in a printed check). The gap changes
+the response size inside each context. In every session x gap cell (classes
+120, 160, 200-240, >=280 ms), the two contexts get the same total weight
+(`flash_exit_matched.balance`), so both contexts have the same mix of sessions;
+the 160 and 200-240 ms classes are then pooled, because some post-exit classes
+have only 5-15 flashes.
 
 Sessions: the main session of each mouse (`trials.SESSIONS`), from the
 `sessions/*.npz` in the directory given as argument. Units, exclusions: as in
 `flash_exit_matched` (stable units of both signs, >=2 spikes/s, each divided by
-its mean rate; nonfirst flashes, gap >=120 ms). Alignment: the flash.
+its mean rate; nonfirst flashes), gaps >=160 ms. Alignment: the flash.
 Baseline: the pre-stimulus rate of each unit (-40 to 0 ms before the first flash
 of the trial, `peaks.prestim_rate` from `prestim/<session>.npz`), the same for
 both contexts. A firing level before the flash that differs from it adds to the
@@ -41,22 +42,23 @@ mouse, context and gap:
   shift (all fractions earlier by the same time) from a narrowing (later
   fractions earlier by more).
 
-Results: (a) post-exit minus in-port time at the same gap, averaged over gaps
-inside a mouse; (b) post-exit time minus the in-port time at the same
+Results: (a) post-exit minus in-port time at the same gap, averaged over the
+gaps that every mouse has (a gap without a time in one mouse is left out in all); (b) post-exit time minus the in-port time at the same
 amplitude (straight line between the two nearest in-port points; amplitudes
-outside the in-port range are not compared and are counted). Averages only: no
+outside the in-port range are not compared and are counted). The amplitude
+difference is averaged over the same gaps as (a). Averages only: no
 regression and no model.
 
 Checks (printed): other fractions and windows; only flashes whose next flash
 is >=80 ms later; count bias (in-port flashes drawn down to the post-exit
-count); without the 120 ms gap, whose baseline holds the tail of the previous
-response; trial bootstrap intervals (trials resampled within the session).
+count); all gaps, with the 120 ms gap, whose baseline holds the tail of the
+previous response; trial bootstrap intervals (trials resampled within the session).
 
 Sampling unit: the mouse. Values are the mean of the mice +- SEM between mice.
 The figure smooths the traces of a and b with a 2 ms Gaussian for display
 only; all measures use the raw traces. Panel c shows the mean of the mice +-
 SEM between mice in both directions; the color shade gives the gap. A point is
-shown only if every mouse has a time (the in-port 120 ms gap has only two).
+shown only if every mouse has a time.
 """
 
 import sys
@@ -74,8 +76,10 @@ from thesis.ephys.analyses.glm.flash_exit_approach import peak_at
 from thesis.ephys.analyses.glm.flash_exit_matched import STEPS, balance, load
 from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE
 
-GAPS = ["120", "160-240", "≥280"]  # ms
-MERGE = np.array([0, 1, 1, 2])  # `load` gap classes 0-3 -> GAPS
+GAPS = ["160-240", "≥280"]  # ms, the main set
+MERGE = np.array([-1, 0, 0, 1])  # `load` gap classes 0-3 -> GAPS; -1: not used
+ALL_GAPS = ["120", *GAPS]  # the check with all gaps
+MERGE_ALL = np.array([0, 1, 1, 2])
 CONTEXTS = ["in-port", "post-exit"]
 CENTERS_MS = np.arange(-40, 120) + 0.5
 SPLITS = 100
@@ -98,7 +102,9 @@ def mouse_events(files, local=False, flash=True):
         ev.append(d["events"])
         units = np.tensordot(1000 / d["rate"], d["spikes"][..., :40], (0, 0))
         pre.append(units.mean(-1) / len(d["rate"]))
-        rate = peaks.prestim_rate(f.parents[1] / "prestim" / f.name).mean()
+        rate = peaks.prestim_rate(f.parents[1] / "prestim" / f.name)
+        assert len(rate) == len(d["rate"]), f"{f.name}: prestim units differ"
+        rate = rate.mean()
         shared.append(np.full(len(d["events"]), rate))
     keep = np.concatenate(ev)[:, 5]
     keep = (keep >= STEPS[0]) & (keep < STEPS[-1])  # the `load` keep rule
@@ -120,12 +126,12 @@ def weights(e, weight=None):
     return np.array([balance(cell, e.post.to_numpy(), w) for w in weight])
 
 
-def means(e, z, w):
+def means(e, z, w, gaps=len(GAPS)):
     """Return weighted mean traces (draw, context, gap, ms) and flash counts."""
-    out = np.full((len(w), 2, len(GAPS), z.shape[1]), np.nan)
-    count = np.zeros((2, len(GAPS)), int)
+    out = np.full((len(w), 2, gaps, z.shape[1]), np.nan)
+    count = np.zeros((2, gaps), int)
     for p in (0, 1):
-        for g in range(len(GAPS)):
+        for g in range(gaps):
             k = (e.post == p).to_numpy() & (e.g3 == g).to_numpy()
             count[p, g] = (w[0, k] > 0).sum()
             total = w[:, k].sum(1)
@@ -187,9 +193,17 @@ def split_all(tables, rng):
     return map(np.array, zip(*(split_amplitude(list(t), rng) for t in tables)))
 
 
+def common(x):
+    """Return the mean over gaps (mouse, gap) of the gaps that every mouse has."""
+    x = np.array(x, float)
+    x[:, np.isnan(x).any(0)] = np.nan
+    with np.errstate(all="ignore"):
+        return np.nanmean(x, -1)
+
+
 def amplitude_line(name, mice, amp):
     """Return post-exit minus in-port amplitude (mean of gaps): mean +- SEM, each mouse."""
-    v = np.nanmean(amp[:, 1] - amp[:, 0], -1)
+    v = common(amp[:, 1] - amp[:, 0])
     each = "  ".join(f"{m} {x:.2f}" for m, x in zip(mice, v))
     return f"    amplitude, {name}: {v.mean():.2f} +- {sem(v):.2f}  ({each})"
 
@@ -200,15 +214,18 @@ def offset(amp, lat):
     The in-port curve is a straight line between neighboring in-port points,
     sorted by amplitude; post-exit amplitudes outside its range give NaN.
     """
-    order = np.argsort(amp[0])
-    a, t = amp[0][order], lat[0][order]
+    ok = np.isfinite(amp[0])
+    if not ok.any():
+        return np.full(amp[1].shape, np.nan)
+    order = np.argsort(amp[0][ok])
+    a, t = amp[0][ok][order], lat[0][ok][order]
     inside = (amp[1] >= a[0]) & (amp[1] <= a[-1])
     return np.where(inside, lat[1] - np.interp(amp[1], a, t), np.nan)
 
 
 def results(amp, lat):
     """Return (a) paired, (b) same-amplitude offset per mouse, and comparable points."""
-    paired = np.nanmean(lat[:, 1] - lat[:, 0], axis=-1)
+    paired = common(lat[:, 1] - lat[:, 0])
     b = np.array([offset(a, t) for a, t in zip(amp, lat)])
     with np.errstate(all="ignore"):
         return paired, np.nanmean(b, axis=-1), f"{np.isfinite(b).sum()} of {b.size}"
@@ -315,6 +332,9 @@ def demo():
     got = offset(amp, lat)
     assert np.allclose(got[:3], 0) and np.isnan(got[3]), got
     assert np.allclose(offset(amp, lat - [[0], [8]])[:3], -8)
+    gap = amp.copy()
+    gap[0, 3] = np.nan  # a NaN in-port amplitude must not remove the other points
+    assert np.allclose(offset(gap, lat)[:2], 0), offset(gap, lat)
 
     t = np.arange(-40, 120) + 0.5
     broad = np.where(t > 20, (t - 20) * np.exp(-(t - 20) / 25), 0)
@@ -436,10 +456,17 @@ def main(root):
     print(line("isolated", mice, *results(*measures(np.array(iso)))))
 
     # The baseline of a 120 ms gap holds the tail of the previous response.
-    print("\ncheck: without the 120 ms gap")
+    print("\ncheck: all gaps", ALL_GAPS)
+    full = []
+    for e, z in data:
+        e = e.assign(g3=MERGE_ALL[e.gap])
+        tr, c = means(e, z, weights(e), len(ALL_GAPS))
+        full.append(tr[0])
+        print("    flashes (in-port, post-exit by gap):", c.tolist())
     for end in (50, 80):
-        a, t = (x[..., 1:] for x in measures(traces, end_ms=end))
-        print(line(f"gap >=160 ms, 0-{end} ms", mice, *results(a, t)))
+        a, t = measures(np.array(full), end_ms=end)
+        print(line(f"gap >=120 ms, 0-{end} ms", mice, *results(a, t)))
+        print(amplitude_line(f"gap >=120 ms, 0-{end} ms", mice, a))
 
     rng = np.random.default_rng(0)
     print("\ncheck: count bias, in-port drawn down to the post-exit count (ms)")

@@ -150,7 +150,10 @@ def pairs(pick, halves, whole, weights, events, rng):
 
 
 def empty_steps(events, weight, side=None):
-    """Return the steps (or side x step) without a flash of nonzero weight."""
+    """Return the steps (or side x step) without a flash of nonzero weight.
+
+    The fit gives exactly 0 there (no data), so callers set these steps to NaN.
+    """
     on = (events[:, 4] == 1) & (weight > 0)
     step = np.digitize(events[:, 6], STEPS) - 1
     if side is None:
@@ -190,7 +193,9 @@ def load(files, rng, min_slots=MIN_SLOTS, local=False):
         if local:
             z -= z[..., :40].mean(-1, keepdims=True)
         else:
-            z -= prestim_rate(f.parents[1] / "prestim" / f.name)[:, None, None]
+            prestim = prestim_rate(f.parents[1] / "prestim" / f.name)
+            assert len(prestim) == len(z), f"{f.name}: prestim units differ"
+            z -= prestim[:, None, None]
         order = [np.array_split(rng.permutation(len(z)), 2) for _ in range(SPLITS)]
         halves.append(np.array([[z[h].mean(0) for h in o] for o in order], np.float32))
         whole.append(z.mean(0))
@@ -217,8 +222,7 @@ def analyze(events, whole, halves, weights, draws, rng, pick="units"):
             p = [solve(x, w, h) for h, w in pair]
             for a in (0, 1):
                 value, at = early(p[a], p[1 - a])
-                if pick == "trials":
-                    value[empty_steps(events, pair[1 - a][1])] = np.nan
+                value[empty_steps(events, pair[1 - a][1])] = np.nan
                 got.append((value, at))
         values = [np.nanmean([g[0] for g in got], 0)]
         for d in range(draws):
@@ -227,12 +231,12 @@ def analyze(events, whole, halves, weights, draws, rng, pick="units"):
                 np.add.at(copies, rng.choice(k, len(k)), 1)
             w = weights * copies[ids]
             p = [solve(x, w, h) for h in halves[d % len(halves)]]
-            values.append(np.mean([early(p[a], p[1 - a])[0] for a in (0, 1)], 0))
-        result[name] = (
-            np.array(values),
-            solve(x, weights, whole),
-            np.array([g[1] for g in got]),
-        )
+            value = np.mean([early(p[a], p[1 - a])[0] for a in (0, 1)], 0)
+            value[empty_steps(events, w)] = np.nan
+            values.append(value)
+        trace = solve(x, weights, whole)
+        trace[empty_steps(events, weights)] = np.nan
+        result[name] = (np.array(values), trace, np.array([g[1] for g in got]))
     return result
 
 

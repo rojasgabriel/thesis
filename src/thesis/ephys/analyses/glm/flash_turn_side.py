@@ -140,23 +140,28 @@ def analyze(events, whole, halves, weights, side, rate, draws, rng, pick="units"
                 p = [solve(x, v, h) for h, v in pair]
                 for a in (0, 1):
                     got = measures(p[a], p[1 - a])
-                    if pick == "trials":
-                        got[:, empty_steps(events, pair[1 - a][1], side)] = np.nan
+                    got[:, empty_steps(events, pair[1 - a][1], side)] = np.nan
                     out.append(got)
                     common, own = peak_bins(p[a])
                     bins.append([common[0] - 35, *(own - 35)])
             return np.nanmean(out, 0), np.array(bins)
 
         point, bins = fit(weights, halves)
-        values, traces = [point], [solve(x, weights, whole)]
+
+        def trace(w):
+            out = solve(x, w, whole)
+            out[empty_steps(events, w, side)] = np.nan
+            return np.nanmean(out[:, PERIODS["post-exit"]], 1)
+
+        values, shown = [point], [trace(weights)]
         for d in range(draws):
             copies = np.zeros(ids.max() + 1)
             for k in by_session:
                 np.add.at(copies, rng.choice(k, len(k)), 1)
             w = weights * copies[ids]
             values.append(fit(w, halves[[d % len(halves)]])[0])
-            traces.append(solve(x, w, whole))
-        shown = np.array([tr[:, PERIODS["post-exit"]].mean(1) for tr in traces])
+            shown.append(trace(w))
+        shown = np.array(shown)
         timing = evoked_time(shown, 0.25, baseline=0)
         result[name] = np.array(values), timing, shown, bins
     return result
