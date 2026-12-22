@@ -10,7 +10,10 @@ pre-stimulus level of each unit, -40 to 0 ms before the trial-first flash
 "40 ms before each flash" ("Local" in the code). Units are paired observations
 nested in mice. Peak of a unit: `peaks.window_peak` (largest 10-ms bin from 0 to
 120 ms, +-10 ms), found in one random half of the trials and measured in the other
-half. The mouse-average PSTHs weight each mouse equally after
+half. Window means (sign agreement, fixed change, the order bootstrap and the
+printed rises) use 0 to 120 ms, the search range of the peak, with the
+pre-stimulus baseline; it cancels in each paired difference. The same means minus
+the 40 ms before each flash are the printed check. The mouse-average PSTHs weight each mouse equally after
 unit averaging and show individual mice for groups with at least two mice.
 The four-mouse comparison retains all nonempty groups for 40, 80 and 120 ms,
 with trial bootstrap intervals conditional on these mice. As a sensitivity check,
@@ -35,9 +38,13 @@ from thesis.ephys.analyses.glm.flash_by_ifi import (
     OUT,
 )
 from thesis.ephys.analyses.glm.flash_recovery import MIN_FLASHES
-from thesis.ephys.analyses.glm.peaks import window_peak
+from thesis.ephys.analyses.glm.peaks import PEAK_MS, window_peak
 
 CACHE = Path("results/flash_events.npz")
+# The fixed window of the window means: the search range of the peak (2026-12-17).
+# Until 2026-12-21: 30 to 120 ms, which left out the post-exit peak near 25 ms.
+RESPONSE = (CENTERS_MS >= PEAK_MS[0]) & (CENTERS_MS < PEAK_MS[1])
+WINDOW_TEXT = f"{PEAK_MS[0]} to {PEAK_MS[1]} ms"
 
 
 def extract():
@@ -136,7 +143,7 @@ def summarize(events, counts, rate, rng):
     masks["First"] = weights[[0, 1]]
     masks["Later"] = weights[[0, 2]]
     half = rng.random((250, trial.max() + 1))[:, trial] < 0.5
-    fixed = traces[:, :, (CENTERS_MS >= 30) & (CENTERS_MS < 120)].mean(2)
+    fixed = traces[:, :, RESPONSE].mean(2)
     local = traces[:, :, BASELINE].mean(2)
     output = {}
     for label, w in masks.items():
@@ -202,7 +209,7 @@ def plot_order_psth(data, mice, windows):
     pooled = np.concatenate(groups, axis=1)
     local = pooled - pooled[:, :, BASELINE].mean(-1, keepdims=True)
     shared = pooled - np.concatenate(levels)[None, :, None]
-    response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+    response = RESPONSE
     values = np.array(
         [
             traces[:, :, mask].mean((1, 2))
@@ -390,8 +397,8 @@ def plot_order_ifi(data, mice):
         )
         key(fig, include_port)
         axes[0, 0].set_title("Rate / unit mean", pad=13)
-        axes[0, 1].set_title("Change from pre-flash rate / unit mean", pad=13)
-        response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+        axes[0, 1].set_title("Check: change from 40 ms before each flash", pad=13)
+        response = RESPONSE
         for row, (label, paired) in enumerate(groups.items()):
             rates = np.stack(list(paired.values()), axis=1)
             local = rates - rates[:, :, BASELINE].mean(-1, keepdims=True)
@@ -438,7 +445,7 @@ def plot_order_ifi(data, mice):
         # whole trials jointly across conditions, holding unit scales fixed.
         all_mice = {label: {} for label in intervals}
         rng = np.random.default_rng(431)
-        response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+        response = RESPONSE
         uncertainty = {}
         for mouse in mice:
             trial, rank, gap = data[mouse + "_events"].T
@@ -451,9 +458,8 @@ def plot_order_ifi(data, mice):
                     mask = (gap == slot) & (np.minimum(rank, 2) == order)
                     assert mask.any()
                     traces.append(rates[mask].mean(0))
-                    change = rates[mask][:, response].mean(1) - rates[mask][
-                        :, BASELINE
-                    ].mean(1)
+                    # the pre-stimulus rate of the unit cancels in first - later
+                    change = rates[mask][:, response].mean(1)
                     w = draws[:, trial[mask]]
                     with np.errstate(invalid="ignore"):
                         boot.append((w @ change) / w.sum(1))
@@ -471,7 +477,15 @@ def plot_order_ifi(data, mice):
             ax.set_ylim(len(mice) + 0.5, -0.5)
             x = np.stack(list(all_mice[label].values()))
             diff = x[:, 0] - x[:, 1]
-            effect = diff[:, response].mean(1) - diff[:, BASELINE].mean(1)
+            effect = diff[:, response].mean(1)
+            check = effect - diff[:, BASELINE].mean(1)
+            print(
+                label,
+                "first - later",
+                effect.round(3),
+                "check, 40 ms before each flash",
+                check.round(3),
+            )
             sims = np.stack([uncertainty[label, m] for m in mice])
             for i, (point, samples) in enumerate(
                 zip(
@@ -517,7 +531,7 @@ def plot_order_ifi(data, mice):
         )
         key(fig)
         axes[0, 0].set_title("Rate / unit mean", pad=13)
-        axes[0, 1].set_title("Change from pre-flash rate / unit mean", pad=13)
+        axes[0, 1].set_title("Check: change from 40 ms before each flash", pad=13)
         for row, (label, traces) in enumerate(eligible.items()):
             local = traces - traces[:, :, BASELINE].mean(-1, keepdims=True)
             ax, bx = axes[row]
@@ -534,10 +548,10 @@ def plot_order_ifi(data, mice):
                 va="center",
                 fontsize=9,
             )
-            response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+            response = RESPONSE
             print(
                 label,
-                "first and later, 30–120 ms",
+                f"first and later, {WINDOW_TEXT}",
                 traces[:, :, response].mean((1, 2)),
                 "local",
                 local[:, :, response].mean((1, 2)),
@@ -614,7 +628,7 @@ def plot_order_four(data, mice):
         ("first post-exit", FIRST_EXIT_COLOR),
         ("later post-exit", after),
     ]
-    response = (CENTERS_MS >= 30) & (CENTERS_MS < 120)
+    response = RESPONSE
     with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(2, 3, figsize=(12, 7.4), sharex=True, sharey="row")
         fig.subplots_adjust(hspace=0.22, wspace=0.14)
@@ -639,7 +653,13 @@ def plot_order_four(data, mice):
                     unit_curves(ax, CENTERS_MS, group, color)
             rise = [[y[:, response].mean() for y in group] for group in local]
             pooled = [np.vstack(group)[:, response].mean() for group in local]
-            print(slot * 40, "ms: pooled rise", np.round(pooled, 3), "flashes", counts)
+            print(
+                slot * 40,
+                "ms: check, rise from 40 ms before each flash, pooled",
+                np.round(pooled, 3),
+                "flashes",
+                counts,
+            )
             print(
                 "  first minus later, each mouse", np.round(np.subtract(*rise[1:]), 3)
             )
@@ -649,7 +669,9 @@ def plot_order_four(data, mice):
                 xlim=(-40, 120), xticks=[0, 50, 100], xlabel="time from flash (ms)"
             )
         axes[0, 0].set_ylabel("firing rate (÷ mean rate)")
-        axes[1, 0].set_ylabel("change from pre-flash\n(÷ mean rate)")
+        axes[1, 0].set_ylabel(
+            "check: change from 40 ms\nbefore each flash (÷ mean rate)"
+        )
         for k, (name, color) in enumerate(series):
             axes[1, 0].text(
                 0.04,
@@ -826,7 +848,7 @@ def plot(results, mice):
         range(3),
         [
             "Before flash  (−40 to 0 ms)",
-            "After flash  (30 to 120 ms)",
+            f"After flash  ({WINDOW_TEXT})",
             "Rise from before to after",
         ],
     )

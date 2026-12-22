@@ -114,9 +114,12 @@ def split_half_peak(
     mean of `splits` random splits; the same splits for every unit of a
     session). `flashes` and `latency_from` are (flash, time), `trial` is the
     trial of each flash. With few flashes the found peak can miss the real one,
-    which makes the value too small.
+    which makes the value too small. NaN when all flashes come from one trial
+    (no split is possible); callers leave such units out.
     """
     names, ids = np.unique(trial, return_inverse=True)
+    if len(names) < 2:
+        return np.nan
     order = np.random.default_rng(0).random((splits, len(names))).argsort(1).argsort(1)
     half = (order < len(names) // 2)[:, ids]
     weight = np.concatenate([half, ~half]).astype(float)
