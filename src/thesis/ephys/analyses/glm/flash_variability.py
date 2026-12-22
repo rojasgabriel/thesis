@@ -2,8 +2,8 @@
 
 Comparison: firing, Fano factor and noise correlation around in-port flashes
 against post-exit flashes, in 20 ms count windows (5 ms steps) from -40 to
-120 ms from the flash. Main value: the window 20-40 ms after the flash; the
-windows that end before the flash are the "before" value.
+120 ms from the flash. Main value: the window from 20 to 40 ms after the
+flash; the mean of the windows that end before the flash is the "before" value.
 
 Data: `<root>/sessions/*.npz` from `flash_variability_data` (the analyzed
 session of each mouse, `SESSIONS`; units of `fit.analysis_units(..., "all")`
@@ -14,20 +14,25 @@ Flashes (standard set): nonfirst flashes with no flash in the 160 ms before
 -120 ms from the exit, so that the whole window (to 120 ms) ends before the
 exit; post-exit flashes from 0 to 160 ms after the exit. Empty flash slots with
 the same rules are printed as a check without a flash. Weights give the two
-periods the same mix of gaps (160, 200, 240-280, >= 280 ms).
+periods the same mix of gaps (160, 200-240, >= 280 ms) and response sides.
 
-Variability is taken inside cells of gap x 40 ms step of the time from the exit
-x period, so firing that is locked to the exit or to the gap is not counted as
-variability. Cells with one flash are out.
-- Fano factor: sum of the variances / sum of the means of the counts over the
-  units, each unit divided by its mean rate.
-- Noise correlation: mean Pearson r of the residual counts of unit pairs of one
-  session.
+Noise = the count minus the mean count of its cell: gap class x response side x
+20 ms step of the time from the exit x period. So firing that is locked to the
+exit, the gap or the side is not counted as noise. Cells with one flash are
+out. Printed check: the cells without the side and with 40 ms steps.
+- Fano factor: weighted sum of the variances / weighted sum of the means of the
+  raw counts over the units, with the weights of "same mean counts". Without
+  this match ("fano_all", printed only), each unit is divided by its mean rate.
+- Noise correlation: mean Pearson r of the noise of unit pairs of one session.
 - Same mean counts: weights give the units (Fano factor) or the pairs
   (geometric mean of the two units; noise correlation) the same distribution of
   mean counts (half-octave bins) at every time and in both periods, so a change
   of firing alone cannot change the result.
 Both use raw counts, so a constant baseline does not change them.
+
+The next flash can come 40 ms or more after the flash. Its response starts at
+about 60 ms, so it cannot change the 20-40 ms value, but it can change the
+curves after about 60 ms. Printed check: flashes with no next flash for 120 ms.
 
 Firing (panel a): the change from the pre-stimulus rate (-40 to 0 ms before the
 first flash of the trial, the same value for in-port and post-exit), divided by
@@ -67,23 +72,29 @@ def balance(cell, group):
     return total[1 - group, ids] / total.sum(0)[ids]
 
 
-def session(c, e, flash, min_gap=4):
-    """Mean and variance (unit x window x period), pair r and pair geometric mean."""
+def session(c, e, flash, min_gap=4, side=None, step_ms=20, min_next=0):
+    """Mean and variance (unit x window x period), pair r and pair geometric mean.
+
+    side: response side of each event (None: not in the cells); step_ms: step
+    of the time from the exit in the cells; min_next: least time to the next
+    flash (ms).
+    """
     x = e[:, 5]
     post = (x >= 0).astype(int)
+    side = np.zeros(len(e)) if side is None else side
     k = np.flatnonzero(
         (e[:, 3] == flash)
         & (e[:, 2] >= min_gap)
+        & (e[:, 4] >= min_next)
         & (((x >= -480) & (x < -120)) | ((x >= 0) & (x < 160)))
     )
-    gap, step = np.digitize(e[k, 2], [4, 5, 7]), np.floor(x[k] / 40)
-    sub = np.unique(np.column_stack([gap, step, post[k]]), axis=0, return_inverse=True)[
-        1
-    ].ravel()
+    gap, step = np.digitize(e[k, 2], [4, 5, 7]), np.floor(x[k] / step_ms)
+    cell = np.column_stack([gap, side[k], step, post[k]])
+    sub = np.unique(cell, axis=0, return_inverse=True)[1].ravel()
     ok = np.bincount(sub)[sub] > 1
-    k, gap, sub = k[ok], gap[ok], np.unique(sub[ok], return_inverse=True)[1]
+    k, cell, sub = k[ok], cell[ok], np.unique(sub[ok], return_inverse=True)[1]
     p = post[k]
-    w = balance(gap[:, None], p)
+    w = balance(cell[:, :2], p)
     n = np.bincount(sub)
     if min((w[p == g] > 0).sum() for g in (0, 1)) < 10:
         return None
@@ -128,16 +139,23 @@ def match(level):
     return out
 
 
-def mouse(files, flash, min_gap=4):
+def mouse(files, flash, min_gap=4, by_side=True, step_ms=20, min_next=0):
     parts, rates, pres, n = [], [], [], np.zeros(2, int)
     for f in files:
         d = np.load(f)
-        got = session(d["spikes"], d["events"], flash, min_gap)
+        side = None
+        if by_side:
+            t = np.load(f.parents[1] / "trials" / f.name)
+            side = dict(zip(t["trial"], t["side"]))
+            side = np.array([side[i] for i in d["events"][:, 0].astype(int)])
+        got = session(d["spikes"], d["events"], flash, min_gap, side, step_ms, min_next)
         if got is not None:
             parts.append(got[:4])
             rates.append(d["rate"])
             pres.append(d["prestim"])
             n += got[4]
+    if not parts:  # fewer than 10 flashes in a period in every session
+        return None
     mean, var, r, geo = (np.concatenate(q) for q in zip(*parts))
     rate, pre = (np.concatenate(q)[:, None, None] for q in (rates, pres))
     w, wp = match(mean), match(np.where(np.isfinite(r), geo, 0))
@@ -175,9 +193,13 @@ def report(name, res):
     print(f"\n{name}")
     for m, q in zip(MICE, res):
         print(
-            f"   {m}: flashes in-port {q['flashes'][0]}, post-exit {q['flashes'][1]}; kept {q['kept']}"
+            f"   {m}: fewer than 10 flashes in a period, left out"
+            if q is None
+            else f"   {m}: flashes in-port {q['flashes'][0]}, post-exit {q['flashes'][1]}; kept {q['kept']}"
         )
-    before, peak = TIMES + WIDTH / 2 <= 0, slice(*np.searchsorted(TIMES, [20, 40]))
+    res = [q for q in res if q is not None]
+    before = TIMES + WIDTH / 2 <= 0
+    peak = (TIMES - WIDTH / 2 >= 20) & (TIMES + WIDTH / 2 <= 40)
     for k in ("firing", "fano", "corr", "fano_all", "corr_all"):
         v = np.array([q[k] for q in res])
         for label, s in (("before", before), ("20-40 ms", peak)):
@@ -230,13 +252,21 @@ def plot(root, res):
 def main(root):
     files = [root / "sessions" / f"{s}.npz" for s in sorted(SESSIONS)]
     runs = {}
-    for name, flash, gap in (
-        ("flashes, gap >= 160 ms", 1, 4),
-        ("check: flashes, gap >= 120 ms", 1, 3),
-        ("check: no flash, gap >= 160 ms", 0, 4),
+    for name, flash, gap, options in (
+        ("flashes, gap >= 160 ms", 1, 4, {}),
+        ("check: flashes, gap >= 120 ms", 1, 3, {}),
+        ("check: no flash, gap >= 160 ms", 0, 4, {}),
+        ("check: no next flash for 120 ms", 1, 4, dict(min_next=120)),
+        (
+            "check: cells without side, 40 ms steps",
+            1,
+            4,
+            dict(by_side=False, step_ms=40),
+        ),
     ):
         runs[name] = [
-            mouse([f for f in files if f.stem[:6] == m], flash, gap) for m in MICE
+            mouse([f for f in files if f.stem[:6] == m], flash, gap, **options)
+            for m in MICE
         ]
         report(name, runs[name])
     plot(root, runs["flashes, gap >= 160 ms"])

@@ -18,8 +18,8 @@ whole window before the response entry. Windows may cross the center exit.
 
 `<out>/trials/<session>.npz`: raw 10 ms counts of every unit over whole trials.
 - n_first: unit x trial x 210 bins, -0.6 to 1.5 s from the first flash (uint8)
-- rate: mean rate of each unit from 0.5 s before the first flash to 0.5 s
-  after the response entry (spikes/s)
+- rate: mean rate of each unit from 0.5 s before the first flash to the
+  response entry (spikes/s)
 - trial, side (-1 left, 1 right), and flashes (NaN padded), entry, exit_s,
   response: times in s from the first flash
 

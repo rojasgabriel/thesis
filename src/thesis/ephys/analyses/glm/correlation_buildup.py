@@ -12,8 +12,11 @@ before the window end (4 x 50 ms). r = mean Pearson r of the residuals of unit
 pairs. Same mean counts: pair weights give the geometric mean count of the two
 units the same distribution (half-octave bins) in every window and group. The
 correlation uses raw counts, so a constant baseline does not change it.
-Exclusions: a trial is out of a window that ends after its center exit; a
-window with fewer than 15 trials in a group is out.
+Exclusions: a trial is out of a window that ends after its center exit, so
+late windows hold only the trials with a late exit; a window with fewer than 15
+trials in a group is out. A pair is out when its r is not defined (a unit with
+no spikes in those trials) in any window of any group, so that every window has
+the same pairs; the number of pairs dropped is printed.
 
 Firing: the change from the pre-stimulus rate (-40 to 0 ms before the first
 flash, mean of all trials; the shared baseline), divided by the mean rate of
@@ -25,12 +28,15 @@ the unit, mean of the units.
    (same number of trials), aligned to the port entry; the entry time is not a
    regressor here. If the build-up follows the first flash, r and firing change
    later after the entry in the long-delay trials.
-2. Number of flashes against time. Inside each side, trials split at the median
-   flash count of the trial (fewer against more flashes; same number of
-   trials), aligned to the first flash; the curves are the mean of the two
-   sides. If r follows the number of flashes, it is higher with more flashes.
-   Checks: the same without the regression (intercept only), and each side
-   alone.
+2. Number of flashes against time. In each window and inside each side, the
+   trials still in the port split at the median number of flashes so far
+   (before the window end; fewer against more flashes; same number of trials),
+   aligned to the first flash; the curves are the mean of the two sides. If r
+   follows the number of flashes, it is higher with more flashes. Checks: the
+   same without the regression (intercept only), each side alone, and only the
+   trials with an exit after the last window (the same trials in all windows).
+   The change of r with time is given for all trials and for these same
+   trials.
 
 Sampling unit: the mouse. The figure shows the mean of the mice (thick), the SEM
 between the mice (band) and each mouse (thin).
@@ -86,7 +92,9 @@ def match(level):
 def curves(q, zero, starts, groups, entry_regressor=True, clean=True):
     """r at the same mean counts and firing (group x window).
 
-    zero: alignment time of each trial (s from the first flash); groups: trial indices.
+    zero: alignment time of each trial (s from the first flash); groups: trial
+    indices, or a function of the window start that gives them. Also returns the
+    number of pairs dropped and of all pairs.
     """
     counts = q["n_first"]
     run = np.concatenate(
@@ -101,11 +109,12 @@ def curves(q, zero, starts, groups, entry_regressor=True, clean=True):
     fl = q["flashes"] - zero[:, None]
     w = int(round(W / BIN))
     R, G, F = [], [], []
-    for g in groups:
-        z = lambda x: (x - x[g].mean()) / (x[g].std() + 1e-12)  # noqa: E731
-        base = [np.ones(n), q["side"], z(k), z(k) ** 2, z(ex - zero), z(rs - zero)]
-        base += [z(en)] if entry_regressor else []
+    for group in groups:
         for a in starts:
+            g = group(a) if callable(group) else group
+            z = lambda x: (x - x[g].mean()) / (x[g].std() + 1e-12)  # noqa: E731
+            base = [np.ones(n), q["side"], z(k), z(k) ** 2, z(ex - zero), z(rs - zero)]
+            base += [z(en)] if entry_regressor else []
             i = np.rint((zero + a - T0) / BIN).astype(int)
             ok = g[
                 (zero[g] + a + W <= ex[g]) & (i[g] >= 0) & (i[g] + w < run.shape[-1])
@@ -142,7 +151,29 @@ def curves(q, zero, starts, groups, entry_regressor=True, clean=True):
         (wt * np.nan_to_num(R[:, good])).sum(1) / np.maximum(wt.sum(1), 1e-12),
         np.nan,
     )
-    return rm.reshape(len(groups), -1), np.array(F).reshape(len(groups), -1)
+    return (
+        rm.reshape(len(groups), -1),
+        np.array(F).reshape(len(groups), -1),
+        (int((~good).sum()), good.size),
+    )
+
+
+def count_split(q, side, more, jitter, min_exit=0.0):
+    """Trials of one side with fewer or more flashes so far, for each window start.
+
+    Only trials whose exit is after the window end (and after `min_exit`) are
+    split, at the median count of the flashes before the window end; ties are
+    broken by `jitter`. Both halves have the same number of trials.
+    """
+
+    def pick(a):
+        end = a + W
+        t = np.flatnonzero((q["side"] == side) & (q["exit_s"] >= max(end, min_exit)))
+        order = t[np.argsort((q["flashes"][t] < end).sum(1) + jitter[t])]
+        h = len(t) // 2
+        return np.sort(order[h : 2 * h] if more else order[:h])
+
+    return pick
 
 
 def equal(a, b, rng):
@@ -157,26 +188,34 @@ def mouse(q, rng):
     delay = -q["entry"]
     lo, hi = np.quantile(delay, [1 / 3, 2 / 3])
     short, long_ = equal(np.flatnonzero(delay <= lo), np.flatnonzero(delay >= hi), rng)
-    out["entry"] = curves(
+    *out["entry"], out["dropped"] = curves(
         q, q["entry"], ENTRY_STARTS, [short, long_], entry_regressor=False
     )
     out["delay"] = [delay[short].mean() * 1000, delay[long_].mean() * 1000, len(short)]
-    count, side = np.isfinite(q["flashes"]).sum(1), q["side"]
-    low, high, out["counts"] = [], [], []
-    for sd in (-1, 1):
-        t = np.flatnonzero(side == sd)
-        order = t[np.argsort(count[t] + rng.uniform(0, 0.1, len(t)))]
-        a, b = equal(order[: len(t) // 2], order[len(t) // 2 :], rng)
-        low.append(a)
-        high.append(b)
-        out["counts"].append(
-            (int(sd), np.median(count[a]), np.median(count[b]), len(a))
-        )
-    for clean in (True, False):
+    jitter = rng.uniform(0, 0.1, len(delay))
+    last = FLASH_STARTS[-1] + W
+    out["counts"] = []
+    for sd in (-1, 1):  # flashes so far at the window 200-240 ms
+        a, b = (count_split(q, sd, more, jitter)(0.2) for more in (False, True))
+        so_far = (q["flashes"] < 0.2 + W).sum(1)
+        out["counts"].append((sd, np.median(so_far[a]), np.median(so_far[b]), len(a)))
+    for key, clean, min_exit in (
+        ("count", True, 0.0),
+        ("count_raw", False, 0.0),
+        ("count_same", True, last),
+    ):
         # groups: fewer left, fewer right, more left, more right
-        r, f = curves(q, np.zeros(len(side)), FLASH_STARTS, low + high, clean=clean)
+        groups = [
+            count_split(q, sd, more, jitter, min_exit)
+            for more in (False, True)
+            for sd in (-1, 1)
+        ]
+        r, f, out[f"dropped_{key}"] = curves(
+            q, np.zeros(len(delay)), FLASH_STARTS, groups, clean=clean
+        )
         both = [np.array([np.nanmean(x[:2], 0), np.nanmean(x[2:], 0)]) for x in (r, f)]
-        out["count" if clean else "count_raw"] = (*both, r)
+        out[key] = (*both, r)
+    out["same_trials"] = int((q["exit_s"] >= last).sum())
     return out
 
 
@@ -203,7 +242,7 @@ def demo():
         rate=np.full(units, 30.0),
     )
     short, long_ = np.flatnonzero(entry > -0.08), np.flatnonzero(entry < -0.08)
-    r, _ = curves(
+    r, _, _ = curves(
         q, entry, np.array([0.1, 0.14, 0.3]), [short, long_], entry_regressor=False
     )
     assert r[0, 1] > r[1, 1] + 0.1 and abs(r[0, 2] - r[1, 2]) < 0.05, r.round(2)
@@ -315,8 +354,12 @@ def main(root):
             f"{out['delay'][2]} trials per group"
         )
         print(
-            "   flashes per trial (side, median fewer, median more, trials per group)",
+            "   flashes so far at 200-240 ms (side, median fewer, median more, trials per group)",
             out["counts"],
+        )
+        print(
+            f"   pairs dropped (no r in some window), of all: entry split {out['dropped']}, "
+            f"flash split {out['dropped_count']}; trials with exit after 540 ms {out['same_trials']}"
         )
     t1, t2 = ENTRY_STARTS + W / 2, FLASH_STARTS + W / 2
     entry_spans = [
@@ -361,17 +404,24 @@ def main(root):
             t2,
             [(0.2, 0.5)],
         )
-    late = np.array(
-        [
-            np.nanmean(o["count"][0][:, span(t2, 0.3, 0.5)])
-            - np.nanmean(o["count"][0][:, span(t2, 0.06, 0.16)])
-            for o in res
-        ]
+    show(
+        "2. same trials in all windows (exit after 540 ms): r fewer minus more flashes",
+        [o["count_same"][0] for o in res],
+        t2,
+        [(0.2, 0.5)],
     )
-    print(
-        f"\n2. time (both groups): r 300-500 minus 60-160 ms {late.mean():+.3f} ± {late.std(ddof=1) / np.sqrt(len(late)):.3f} "
-        f"mice {late.round(3).tolist()}"
-    )
+    for key, trials in (("count", "all trials"), ("count_same", "same trials")):
+        late = np.array(
+            [
+                np.nanmean(o[key][0][:, span(t2, 0.3, 0.5)])
+                - np.nanmean(o[key][0][:, span(t2, 0.06, 0.16)])
+                for o in res
+            ]
+        )
+        print(
+            f"\n2. time ({trials}): r 300-500 minus 60-160 ms {late.mean():+.3f} ± "
+            f"{late.std(ddof=1) / np.sqrt(len(late)):.3f} mice {late.round(3).tolist()}"
+        )
     plot(root, res, t1, t2)
 
 
