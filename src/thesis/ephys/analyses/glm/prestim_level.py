@@ -21,6 +21,9 @@ and during the in-port train, inside each trial set.
   between the trials with a short and a long delay (split at the median).
 - Delay check: the entry-to-flash delay of the trial table is compared with the
   delay that the task set (`pre_stim_delay`).
+- Window means: the mean of each trial first, then the mean over trials, so that
+  each trial counts once and the long-delay contrast is paired (until 2026-12-21
+  the bins of all trials were pooled, so a trial with a longer window counted more).
 - Sampling unit: the mouse (mean and SEM between mice). Numbers use raw 1 ms
   counts; the traces are drawn in 10 ms bins.
 
@@ -80,9 +83,13 @@ def extract(root, name):
 
 
 def mean_in(firing, ms, start, stop):
-    """Mean firing of all trials over the bins from start to stop (ms, by trial)."""
+    """Mean over trials of the mean firing of each trial from start to stop (ms, by
+    trial). Each trial counts once, also when its window is longer; a trial with
+    no valid bin in the window is left out."""
     inside = (ms >= np.asarray(start)[..., None]) & (ms < np.asarray(stop)[..., None])
-    return np.nanmean(np.where(np.broadcast_to(inside, firing.shape), firing, np.nan))
+    values = np.where(np.broadcast_to(inside, firing.shape), firing, np.nan)
+    seen = np.isfinite(values).any(-1)
+    return np.nanmean(values[seen], -1).mean()
 
 
 def levels(d):
