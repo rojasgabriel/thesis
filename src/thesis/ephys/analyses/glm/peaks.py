@@ -228,10 +228,13 @@ def prestim_rate(path: Path, trials=None) -> np.ndarray:
     of the unit, in the unit order of the session file, with `prestim_trial`
     (trial numbers), `n_trials` and `unit_ids`. The rate is the mean over the
     trials (`trials`: trial numbers to use; default all). Multiply by the mean
-    rate for spikes/s.
+    rate for spikes/s. The session file (`../sessions/<same name>`) has no unit
+    ids, so only the number of units is checked against it.
     """
     data = np.load(path)
     rates = data["prestim"]
+    session = np.load(path.parents[1] / "sessions" / path.name)
+    assert len(data["unit_ids"]) == len(rates) == len(session["rate"]), path.name
     if trials is not None:
         rates = rates[:, np.isin(data["prestim_trial"], trials)]
     return rates.mean(1)
