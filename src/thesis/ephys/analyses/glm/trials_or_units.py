@@ -25,8 +25,9 @@ Measures, from raw 1 ms counts, never smoothed:
   that this number of splits adds is subtracted.
 
 `run` (one mouse) resamples the main session: trials x units at `FRACTIONS` of their
-number, trials only, units only, disjoint halves, and without one tenth. It
-also resamples the main session with real added sessions: A (new units, each unit
+number, trials only, units only, disjoint halves, and without one tenth (the
+interval of trials_over_units: a jackknife over the tenths, without the noise of
+its own bootstrap draws, `jackknife_se`). It also resamples the main session with real added sessions: A (new units, each unit
 once), B (the main units with more trials) and A+B.
 
 `report` fits variance = a/T + b/U + c/(T U). Resampled data keep their own noise,
@@ -84,7 +85,7 @@ from thesis.plotting import (
 )
 
 OUT = Path("results/glm/trials_or_units")
-DRAWS = 2000  # half of it for the jackknife and A, a quarter for B and A+B
+DRAWS = 2000  # 4x for each jackknife run, half for A, a quarter for B and A+B
 BATCH = 50
 SPLITS = 8
 FRACTIONS = (0.5, 0.75, 1, 1.5, 2)
@@ -125,13 +126,14 @@ def coefficients(parts: list[dict], copies: np.ndarray) -> list[tuple]:
     """
     times = [copies[:, p["trial"]] for p in parts]
     n = [(t * p["flash"]) @ p["cell"] for t, p in zip(times, parts)]
-    total = n[0] * n[1] / np.maximum(n[0] + n[1], 1e-12)
+    empty = [(t * ~p["flash"]) @ p["cell"] for t, p in zip(times, parts)]
+    # a gap class without empty slots in one period is left out of both
+    here = np.where((empty[0] > 0) & (empty[1] > 0), 1.0, 0.0)
+    here *= n[0] * n[1] / np.maximum(n[0] + n[1], 1e-12)
     out = []
     for k, (t, p) in enumerate(zip(times, parts)):
-        empty = (t * ~p["flash"]) @ p["cell"]
-        here = np.where(empty > 0, total, 0.0)
         on = (here / np.maximum(n[k], 1e-12)) @ p["cell"].T
-        off = (here / np.maximum(empty, 1e-12)) @ p["cell"].T
+        off = (here / np.maximum(empty[k], 1e-12)) @ p["cell"].T
         out.append((np.where(p["flash"], t * on, -t * off), here.sum(1)))
     return out
 
@@ -340,7 +342,7 @@ def run(mouse: str, pooled: Path, matches: Path, draws: int) -> None:
             else:
                 units = [u for u, k in zip(base, fold_u) if k != j]
             pair = [
-                draw(rng, data, units, draws // 2, trials=a, cells=not a, keep=keep)
+                draw(rng, data, units, 4 * draws, trials=a, cells=not a, keep=keep)
                 for a in (True, False)
             ]
             r["jack"].append((source, j, *pair))
@@ -423,17 +425,27 @@ def power(effect: float, v: float) -> float:
     return norm.cdf(abs(effect) / np.sqrt(v) - Z)
 
 
-def jackknife_se(r: dict, j: int) -> float:
-    """Return the SE of log(trials-only / units-only variance), leaving out tenths."""
-    total = 0
+def jackknife_se(r: dict, j: int) -> tuple[float, float]:
+    """Return the SE of log(trials-only / units-only variance), leaving out tenths.
+
+    Each tenth has its own bootstrap draws. Their noise (variance s2 in each log
+    ratio) adds (n - 1)^2 / n x s2 to the jackknife variance; s2 is (h1 - h2)^2 / 4,
+    from the two halves of the draws, and is taken off. Also returns the share of
+    the jackknife variance that was this noise.
+    """
+    total = noise = 0
     for source in ("trials", "units"):
-        q = [
-            np.log(variance(a, j) / variance(b, j))
-            for k, _, a, b in r["jack"]
-            if k == source
-        ]
-        total += 0.9 * ((q - np.mean(q)) ** 2).sum()
-    return np.sqrt(total)  # fmt: skip
+        q, s2 = [], []
+        for k, _, a, b in r["jack"]:
+            if k != source:
+                continue
+            q.append(np.log(variance(a, j) / variance(b, j)))
+            h = [np.log(variance(a[i::2], j) / variance(b[i::2], j)) for i in (0, 1)]
+            s2.append((h[0] - h[1]) ** 2 / 4)
+        n = len(q)
+        total += (n - 1) / n * ((q - np.mean(q)) ** 2).sum()
+        noise += (n - 1) ** 2 / n * np.mean(s2)
+    return np.sqrt(max(total - noise, 0)), noise / total
 
 
 def tables(runs: dict, j: int) -> dict[str, pd.DataFrame]:
@@ -443,7 +455,7 @@ def tables(runs: dict, j: int) -> dict[str, pd.DataFrame]:
         p, r2 = fit(r, j)
         effect, full = r["value"][j], r["grid"][1, 1]
         only = {k: variance(d, j) for k, d in r["only"].items()}
-        ratio, se = only["trials"] / only["units"], jackknife_se(r, j)
+        ratio, (se, mc) = only["trials"] / only["units"], jackknife_se(r, j)
         noise.append(
             dict(mouse=mouse, T=r["T"], U=r["U"], value=effect)
             | dict(a=p[0], b=p[1], c=p[2], R2=r2)
@@ -452,6 +464,7 @@ def tables(runs: dict, j: int) -> dict[str, pd.DataFrame]:
             | {k: width(v) for k, v in only.items()}
             | dict(trials_over_units=ratio)
             | dict(lo=ratio * np.exp(-Z * se), hi=ratio * np.exp(Z * se))
+            | dict(jackknife_noise=mc)
         )
         predicted = {
             (1, 0): 2 * (p[0] + p[2]),

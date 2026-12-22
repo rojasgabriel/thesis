@@ -38,8 +38,11 @@ Measures, post-exit minus in-port, from raw 1 ms counts of the population mean:
 - size: the flash peak (`peaks.window_peak`): the mean from -10 to +10 ms around
   the center of the largest 10 ms bin from 0 to 120 ms, found in each period
   apart, signed, with the same three baselines.
-All windows are used. An empty-slot window can hold the response to the next
-flash, so the values are not those of isolated flashes; main, A and B share this.
+All windows are used (column `windows` of precision.csv). An empty-slot window
+can hold the response to the next flash, and an in-port window that starts after
+-120 ms holds up to 80 ms of post-exit firing, so the values are not those of
+isolated in-port flashes; main, A and B share this. In a draw, a gap class
+without empty slots in one period is left out of both periods.
 
 Sampling unit: the mouse (mean +/- SEM between mice). The interval of one mouse
 resamples the trials inside each session (one draw for all units of the session;
@@ -89,6 +92,7 @@ LAGS_MS = np.arange(-40, 120)
 MIN_RATE_HZ = 2
 NEIGHBOUR_UM = 50
 DRAWS = 1000
+WINDOWS = "all: in-port windows can reach 80 ms after the exit"
 TRACKS = ("track_liberal", "track", "track_conservative")
 MEASURES = (
     "25% time, pre-stimulus",
@@ -251,12 +255,15 @@ def weighted_sums(d: dict, copies: np.ndarray) -> tuple:
     )
     weight = np.array([w[group == g].sum() for g in (0, 1)])
     evoked, evoked_weight = np.zeros_like(total), np.zeros(2)
-    for g in (0, 1):
-        for c in range(3):
+    for c in range(3):
+        # a gap class without empty slots in one period is left out of both
+        if min(times[(group == g) & (gap == c) & ~flash].sum() for g in (0, 1)) == 0:
+            continue
+        for g in (0, 1):
             cell = (group == g) & (gap == c)
             on, off = cell & flash, cell & ~flash
             here, n_empty = w[on].sum(), times[off].sum()
-            if here == 0 or n_empty == 0:
+            if here == 0:
                 continue
             empty = np.tensordot(firing[:, off], times[off], (1, 0)) / n_empty
             evoked[:, g] += np.tensordot(firing[:, on], w[on], (1, 0)) - here * empty
@@ -363,6 +370,7 @@ def precision(mouse: str, matches: Path, out: Path, draws: int) -> list[dict]:
                         scenario=scenario,
                         resampled=mode,
                         measure=measure,
+                        windows=WINDOWS,
                         value=value[j],
                         lo=lo,
                         hi=hi,
