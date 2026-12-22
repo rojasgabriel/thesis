@@ -39,8 +39,13 @@ the wait is not read as movement. The window of a unit comes from all the
 flashes of the other half of the trials, so no motion-energy group sets it. The
 measure is the slope of a line fit over flashes: the change per SD of motion
 energy. p of each mouse: the mean slope of its units against `SHUFFLES` shuffles
-of the motion energy over flashes; the units of a mouse share the flashes, so a
-test over units would be too optimistic. Checks: the pre-flash level; the peak
+that move the motion energy of whole trials to other trials with the same
+number of flashes (`trial_shuffle`); the units of a mouse share the flashes, so
+a test over units would be too optimistic. The null is: the motion energy of a
+trial does not go with the firing of that trial. The flashes of one trial share
+their motion energy and their trial-level firing, so a shuffle of single
+flashes gives a null that is too narrow (until 2026-12-21). A trial with a
+number of flashes that no other trial has keeps its own values. Checks: the pre-flash level; the peak
 minus the 40 ms before each flash; the IFI group, the time from the center entry
 and the time in the session as more predictors (the model has no session
 drift); the raw rate with no model; IFI of 160 ms or more only; the peak of the
@@ -180,6 +185,18 @@ def held_out_peaks(binned: np.ndarray, trial: np.ndarray) -> np.ndarray:
                 binned[measured], CENTERS_MS, binned[found].mean(0)[None]
             )
     return total / SPLITS
+
+
+def trial_shuffle(z: np.ndarray, trial: np.ndarray, rng) -> np.ndarray:
+    """Return `z` with the values of each trial moved to a random trial of the same size."""
+    _, ids, sizes = np.unique(trial, return_inverse=True, return_counts=True)
+    blocks = [np.flatnonzero(ids == i) for i in range(len(sizes))]
+    out = np.empty_like(z)
+    for size in np.unique(sizes):
+        same = np.flatnonzero(sizes == size)
+        for source, target in zip(rng.permutation(same), same, strict=True):
+            out[blocks[target]] = z[blocks[source]]
+    return out
 
 
 def slopes(z, values, extra=()) -> np.ndarray:
@@ -323,6 +340,7 @@ def session(model: str, name: str, wanted: dict[int, float]) -> dict:
                 )
                 for w in pair
             ]
+            assert np.isfinite(top).all(), (name, unit, rule, name_)  # one-trial group
             values[rule, name_, PRE] = pre[1] - pre[0]
             values[rule, name_, PEAK] = top[1] - top[0]
         for key, value in values.items():
@@ -341,7 +359,7 @@ def session(model: str, name: str, wanted: dict[int, float]) -> dict:
         "check: highest minus lowest fifth, each at its own peak": out["fifths"],
     }
     rng = np.random.default_rng(0)
-    shuffled = np.array([rng.permutation(z) for _ in range(SHUFFLES)])
+    shuffled = np.array([trial_shuffle(z, trial, rng) for _ in range(SHUFFLES)])
     info["p_shuffle"] = {}
     for key, values in ((PEAK, out["peak"]), (LOCAL, out["peak"] - out["before"])):
         mean = values.mean(0)  # over units: the slope is linear in the rate
@@ -349,6 +367,8 @@ def session(model: str, name: str, wanted: dict[int, float]) -> dict:
         p = (1 + np.sum(np.abs(null) >= abs(result[key].mean()))) / (1 + SHUFFLES)
         info["p_shuffle"][key] = float(p)
     info["in-port flashes"] = len(z)
+    sizes = np.unique(np.unique(trial, return_counts=True)[1], return_counts=True)[1]
+    info["in-port trials kept in place by the shuffle"] = int((sizes == 1).sum())
     info["in-port trials"] = int(calm["trial"].nunique())
     info["in-port flashes, IFI 160 ms or more"] = int(long.sum())
     info["flashes of the lowest and highest fifth"] = [
