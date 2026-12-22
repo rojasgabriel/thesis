@@ -44,9 +44,13 @@ Comparisons:
   the right. In-port flashes are the control.
 
 Matching: flashes are compared only inside a cell = session x gap before the
-flash (160, 200-240, >=280 ms) x the matched variables. In every cell both
-groups get the same total weight, n1 n2 / (n1 + n2), so a cell counts more when
-it has many flashes of both groups. Cells with one group only are out.
+flash (160, 200-240, >=280 ms) x the matched variables. Flashes and empty slots
+are balanced together: in every cell the four groups (flash or empty slot x the
+two compared groups) get the same total weight, 1 / (sum of 1 / n), so "flash
+minus empty slot" has the same gap mix in both terms and a tail of the flash
+before cancels. A cell counts more when it has many events of all groups. Cells
+without one of the groups are out (until 2026-12-21 flashes and empty slots were
+balanced apart).
 
 Data: `sessions/*.npz` in the directory given as argument, only the analyzed
 session of each mouse (`SESSIONS`; stable units of both signs, >=2 spikes/s,
@@ -99,12 +103,16 @@ ALL_GAPS = "all gaps (with 120 ms)"
 SIDE = ["same time from exit", "and same flash rate"]
 
 
-def balance(cell, group, weight):
-    """Return weights that give both groups the same total in every cell."""
+def balance(cell, group, weight, groups=2):
+    """Return weights that give every group (0 to `groups` - 1) the same total in
+    every cell: 1 / (sum of 1 / total of each group). A cell without one of the
+    groups gets 0. For two groups this is n1 n2 / (n1 + n2)."""
     ids = np.unique(cell, axis=0, return_inverse=True)[1].ravel()
-    total = np.array([np.bincount(ids, weight * (group == g)) for g in (0, 1)])
-    other = total[1 - group.astype(int), ids]
-    return weight * other / np.maximum(total.sum(0)[ids], 1e-12)
+    total = np.array([np.bincount(ids, weight * (group == g)) for g in range(groups)])
+    with np.errstate(divide="ignore"):
+        same = 1 / (1 / total).sum(0)
+    own = total[group.astype(int), ids]
+    return np.divide(weight * same[ids], own, out=np.zeros(len(ids)), where=own > 0)
 
 
 def load(files):
@@ -205,15 +213,27 @@ def analyze(e, z, draws, rng):
 
     means, traces, info, ones, halves = {}, {}, {}, {}, {}
     empty = e.assign(flash=~e.flash)
-    for source, table in [("flash", e), ("empty", empty)]:
-        for name, (mask, by, extra) in comparisons(table).items():
-            rows = np.flatnonzero(mask)
-            cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
+    tables = {"flash": comparisons(e), "empty": comparisons(empty)}
+    for source in tables:
+        for name, (mask, by, extra) in tables[source].items():
+            # flashes and empty slots in one balance: same gap mix for both
+            joint = np.flatnonzero(
+                mask | tables["empty" if source == "flash" else "flash"][name][0]
+            )
+            joint_cell = e.loc[joint, ["session", "gap", *extra]].to_numpy(float)
+            joint_group = e.loc[joint, by].to_numpy() + 2 * e.flash.to_numpy()[joint]
+            mine = mask.to_numpy()[joint]
+            rows = joint[mine]
             group = e.loc[rows, by].to_numpy()
-            base = e.weight.to_numpy()[rows]
+            base = e.weight.to_numpy()[joint]
+
+            def weigh(c):
+                w = balance(joint_cell, joint_group, base * c[ids[joint]], groups=4)
+                return w[mine]
+
             values, shapes = {k: [] for k in ("", CHECK)}, []
             for c in copies:
-                w = balance(cell, group, base * c[ids[rows]])
+                w = weigh(c)
                 trace = average(rows, group, 2, w, z)
                 values[""].append(window_peak(trace, MS))
                 values[CHECK].append(values[""][-1] - trace[:, :40].mean(-1))
@@ -223,16 +243,11 @@ def analyze(e, z, draws, rng):
                 means[source, name + k] = np.array(v)
             ones[source, name] = np.array(shapes)
             halves[source, name] = np.array(
-                [
-                    average(
-                        rows, group, 2, balance(cell, group, base * c[ids[rows]]), z
-                    )
-                    for c in (*half, *(1 - half))
-                ]
+                [average(rows, group, 2, weigh(c), z) for c in (*half, *(1 - half))]
             )
             if source == "flash":
                 traces[name] = ones[source, name]
-                w = balance(cell, group, base)
+                w = weigh(np.ones(len(copies[0])))
                 info[name] = [
                     f"{(w[group == g] > 0).sum()} of {(group == g).sum()}"
                     for g in (0, 1)
@@ -247,6 +262,10 @@ def analyze(e, z, draws, rng):
                     ]
     for name, y in traces.items():
         means["flash minus empty", name] = window_peak(y - ones["empty", name], MS)
+        # check: before the flash, flash minus empty slot should be about 0
+        means["flash minus empty", name + ", -40 to 0 ms"] = (y - ones["empty", name])[
+            ..., :40
+        ].mean(-1)
         flash, no_flash = halves["flash", name], halves["empty", name]
         for source, x in [
             ("flash", flash),

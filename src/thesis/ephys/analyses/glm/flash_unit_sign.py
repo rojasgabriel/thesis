@@ -13,7 +13,8 @@ check). In-port flashes are weighted to the gap mix of the post-exit flashes.
 Baseline and control: every event minus the pre-stimulus rate of the unit
 (`peaks.prestim_rate`, -40 to 0 ms before the first flash of the trial, all
 trials), the same for both periods (Gabriel, 2026-12-17). Each flash gets the mean trace of all empty flash slots (no flash) of the same
-period and gap class subtracted. Flash times are set by the task, so these slots
+period and gap class subtracted, from the same trials: the halves and the
+resamples below split or draw flashes and empty slots of a trial together. Flash times are set by the task, so these slots
 are a fair control without a match on pre-flash firing (the printed pre-flash
 difference checks it). The nearest-slot match of flash_prefiring reuses a few
 slots for many flashes; on synthetic units it made each unit 3x noisier. In flash
@@ -36,7 +37,8 @@ figures have no excited/suppressed split.
 
 Sampling unit: the mouse; the printed result is the mean of the mice and the SEM
 between mice. One mouse: 95% interval from `DRAWS` resamples of its trials. The
-detectable change is 2.8 x the resampled SE (5% two-sided, 80% power).
+detectable change is 2.8 x the resampled SE. The pre-flash firing of flash minus
+empty slot (-40 to 0 ms, printed for each period) should be about 0 (5% two-sided, 80% power).
 
 Figure: every unit, in-port (x) against post-exit (y) main response. Units past
 the axis limit are open circles at the edge; they stay in all statistics.
@@ -64,76 +66,79 @@ LIMIT_PERCENTILE = 99  # display limit of the scatter
 
 
 def prepare(spikes, rate, events, min_slots, prestim=0.0, local=False):
-    """Return unit x flash x time traces without and with the empty-slot control,
-    and the period, trial and gap-mix weight of each flash.
+    """Return the unit x event x time traces of the flashes and empty slots of both
+    periods, and the period, gap class, flash flag and trial of each event.
 
     Baseline: `prestim` (each unit), or with `local` the 40 ms before each event.
     """
-    z = spikes * (1000 / rate.astype(np.float32))[:, None, None]
-    z -= np.reshape(prestim, (-1, 1, 1)).astype(np.float32)
-    pre = z[..., :40].mean(-1)
-    if local:
-        z -= pre[..., None]
     ms, slots = events[:, 5], events[:, 2]
     period = np.full(len(events), -1)
     for p, (lo, hi) in enumerate(PERIODS):
         period[(ms >= lo) & (ms < hi) & (slots >= min_slots)] = p
-    gap = np.digitize(slots, [4, 5, 7])
-    flash = events[:, 3] == 1
-    cells = [(p, g) for p in (0, 1) for g in range(4)]
-    mask = [(period == p) & (gap == g) & ~flash for p, g in cells]
-    empty = np.stack([z[:, m].mean(1) if m.any() else z[:, 0] * np.nan for m in mask])
-    empty_pre = [pre[:, m].mean() if m.any() else np.nan for m in mask]
-    keep = np.flatnonzero(flash & (period >= 0))
-    p, g = period[keep], gap[keep]
-    cell = 4 * p + g
-    ok = np.array([m.any() for m in mask])[cell]
-    keep, p, g, cell = keep[ok], p[ok], g[ok], cell[ok]
-    n = np.array([np.bincount(g[p == j], minlength=4) for j in (0, 1)])
-    ratio = np.divide(n[1], n[0], out=np.zeros(4), where=n[0] > 0)
-    weight = np.where(p == 0, ratio[g], n[0][g] > 0)
-    offset = pre[:, keep].mean(0) - np.array(empty_pre)[cell]
-    print(
-        f"  {len(z)} units, flashes in-port/post-exit {n[0].sum()}/{n[1].sum()}, "
-        f"pre-flash firing flash minus empty slots {np.average(offset, weights=weight):.3f}"
-    )
-    control = z[:, keep] - empty[cell].transpose(1, 0, 2)
-    return z[:, keep], control, p, events[keep, 0], weight
+    keep = period >= 0
+    z = spikes[:, keep] * (1000 / rate.astype(np.float32))[:, None, None]
+    z -= np.reshape(prestim, (-1, 1, 1)).astype(np.float32)
+    if local:
+        z -= z[..., :40].mean(-1, keepdims=True)
+    events = events[keep]
+    gap = np.digitize(events[:, 2], [4, 5, 7])
+    return z, period[keep], gap, events[:, 3] == 1, events[:, 0]
 
 
-def per_period(x, w, period):
-    """Weighted mean over flashes (axis 1) of each period: units x 2 (x time)."""
-    out = [np.einsum("uf...,f->u...", x, w * (period == j)) for j in (0, 1)]
-    return (
-        np.stack(out, 1)
-        / np.array([(w * (period == j)).sum() for j in (0, 1)])[
-            (slice(None), *[None] * (x.ndim - 2))
-        ]
-    )
+def weights(period, gap, flash, copies, control=True):
+    """Return the event x period weights of the mean response.
+
+    `copies` is how often each event counts (1, a half of the trials, or a
+    resample of the trials). In each period: flashes weighted to the gap mix of the
+    post-exit flashes, and with `control` minus the empty slots of the same period
+    and gap class, with the same copies. A gap class counts only if both periods
+    have flashes and empty slots in it.
+    """
+    cells = [[(period == p) & (gap == g) for g in range(4)] for p in (0, 1)]
+    n = np.array([[copies[m & flash].sum() for m in row] for row in cells])
+    e = np.array([[copies[m & ~flash].sum() for m in row] for row in cells])
+    mix = n[1] * (n[0] > 0) * (e > 0).all(0)
+    out = np.zeros((len(period), 2))
+    if not mix.sum():
+        return out * np.nan
+    for p, row in enumerate(cells):
+        for g, m in enumerate(row):
+            if mix[g]:
+                share = mix[g] / mix.sum()
+                out[:, p] += share * copies * (m & flash) / n[p, g]
+                if control:
+                    out[:, p] -= share * copies * (m & ~flash) / e[p, g]
+    return out
+
+
+def per_period(x, w):
+    """Return the weighted mean over events (axis 1) of each period: units x 2 (x time)."""
+    return np.moveaxis(np.tensordot(x, w, (1, 0)), -1, 1)
 
 
 def halves_of(trial, rng):
     names, ids = np.unique(trial, return_inverse=True)
     first = rng.permutation(len(names))[ids] < len(names) / 2
-    return first, ~first
+    return first.astype(float), (~first).astype(float)
 
 
-def split_response(trace, w, period, trial, rng):
-    """Return the +-10 ms response (units x 2) and the sign-split changes."""
+def split_response(trace, period, gap, flash, trial, rng):
+    """Return the +-10 ms response (units x 2) and the sign-split changes.
+
+    Flashes and empty slots of one trial are always in the same half.
+    """
     peak, signs, changes = [], [], []
     m = trace[..., WINDOW].mean(-1)
     for _ in range(SPLITS):
         first = halves_of(trial, rng)
         for a, b in (first, first[::-1]):
-            choose, measure = (
-                per_period(trace, w * a, period),
-                per_period(trace, w * b, period),
-            )
+            wa, wb = (weights(period, gap, flash, c) for c in (a, b))
+            choose, measure = per_period(trace, wa), per_period(trace, wb)
             bins = np.abs(choose.reshape(*choose.shape[:2], -1, 10).mean(-1))
             peak.append(window_peak(measure, MS, latency_from=bins.repeat(10, -1)))
-            r = per_period(m, w * a, period)
+            r = per_period(m, wa)
             signs.append(np.sign([r.mean(1), r[:, 0]]))  # both periods, in-port
-            r = per_period(m, w * b, period)
+            r = per_period(m, wb)
             changes.append(r[:, 1] - r[:, 0])
     return np.nanmean(peak, 0), np.array(signs), np.array(changes)
 
@@ -159,27 +164,38 @@ def mouse(name, root, seed):
     rows, units = [], {}
     for label, slots in [("main", MIN_SLOTS), ("all gaps", 3)]:
         print(name[:6], label)
-        only, control, period, trial, w = prepare(spikes, rate, events, slots, prestim)
-        r = per_period(control[..., WINDOW].mean(-1), w, period)
+        z, period, gap, flash, trial = prepare(spikes, rate, events, slots, prestim)
+        one = np.ones(len(period))
+        w = weights(period, gap, flash, one)
+        pre = per_period(z[..., :40].mean(-1), w)
+        print(
+            f"  {len(z)} units, flashes in-port/post-exit "
+            f"{(flash & (period == 0)).sum()}/{(flash & (period == 1)).sum()}, "
+            "pre-flash firing, flash minus empty slot, in-port/post-exit "
+            f"{pre[:, 0].mean():.3f}/{pre[:, 1].mean():.3f}"
+        )
+        m = z[..., WINDOW].mean(-1)
+        r = per_period(m, w)
         measures = {label: r}
         if label == "main":
             units = dict(in_port=r[:, 0], post_exit=r[:, 1])
             measures["pre-stimulus only"] = per_period(
-                only[..., WINDOW].mean(-1), w, period
+                m, weights(period, gap, flash, one, control=False)
             )
-            _, local, *_ = prepare(spikes, rate, events, slots, local=True)
+            local = prepare(spikes, rate, events, slots, local=True)[0]
             measures["40 ms before each flash"] = per_period(
-                local[..., WINDOW].mean(-1), w, period
+                local[..., WINDOW].mean(-1), w
             )
             del local
-            peak, signs, changes = split_response(control, w, period, trial, rng)
+            peak, signs, changes = split_response(z, period, gap, flash, trial, rng)
             measures["+-10 ms around largest |response|, halves"] = peak
-            # Bootstrap over trials: interval and detectable change.
-            m = control[..., WINDOW].mean(-1)
+            # Bootstrap over trials, flashes and empty slots together.
             names, ids = np.unique(trial, return_inverse=True)
             boot = np.array(
                 [
-                    np.diff(per_period(m, w * c[ids], period), axis=1)[:, 0]
+                    np.diff(per_period(m, weights(period, gap, flash, c[ids])), axis=1)[
+                        :, 0
+                    ]
                     for c in rng.multinomial(
                         len(names), np.ones(len(names)) / len(names), DRAWS
                     )
@@ -316,10 +332,10 @@ def demo():
         response[..., WINDOW] = (base * events[:, 3])[..., None]
         p = np.clip(0.01 * (1 + response), 0, 1)
         spikes = (rng.random(p.shape) < p).astype(np.uint8)
-        _, control, period, trial, w = prepare(
+        z, period, gap, flash, trial = prepare(
             spikes, np.full(n_units, 10.0), events, 4
         )
-        _, signs, changes = split_response(control, w, period, trial, rng)
+        _, signs, changes = split_response(z, period, gap, flash, trial, rng)
         up = np.nanmean(np.where(signs[:, 0] == 1, changes, np.nan))
         down = np.nanmean(np.where(signs[:, 0] == -1, changes, np.nan))
         print("demo gain", gain, round(up, 2), round(down, 2))

@@ -19,10 +19,13 @@ Comparison: post-exit against in-port, for flash minus empty slot.
 - Clean windows: also no flash for 120 ms or more after time 0, and in-port only
   until -120 ms, so that no other flash and no exit falls in the window.
 - Same slot: in each period, flash and empty windows are compared only at the same
-  40 ms slot from the first flash of the trial. In a slot both groups get the same
+  40 ms slot from the first flash of the trial and the same gap class since the
+  flash before (160, 200-240, >=280 ms; since 2026-12-21, so that the tail of the
+  flash before is the same in both). In a slot both groups get the same
   total weight, n1 n2 / (n1 + n2). Slots with one group only are out.
 - Versions: "clean, same slot" (main). Checks: "all windows" and "clean", with the
-  weights of `flash_exit_matched` (in-port matched to post-exit by the gap before),
+  weights of `flash_exit_matched` (in-port matched to post-exit by the gap before,
+  flashes and empty slots balanced together),
   and "same slot and time from exit" (40 ms steps from the exit too).
 - Measures: the 25% time, when the first quarter of the added spikes up to 80 ms
   has come (`peaks.evoked_time`), and the size, the mean within 10 ms of the peak
@@ -33,7 +36,11 @@ Comparison: post-exit against in-port, for flash minus empty slot.
 
 Sampling unit: the mouse. The figure shows the mean of the mice and the SEM
 between mice. The printed 95% interval of one mouse resamples its trials (`DRAWS`)
-and matches again; only the two same-slot versions have it.
+and matches again; only the two same-slot versions have it. A draw in which the
+25% time is not defined (no added spikes up to 80 ms) is left out of the interval;
+its share is printed. A mouse whose own time is not defined is left out of the mean
+of the mice; the number of mice is printed with each mean. Check: flash minus
+empty slot from -40 to 0 ms should be about 0 in each period.
 
 Data: the directory of `flash_exit_matched`, given as argument. Writes
 same_slot.svg and same_slot.csv there:
@@ -57,7 +64,7 @@ from thesis.plotting import PERIOD_COLORS, REFERENCE_COLOR, SLIDE_STYLE, mouse_m
 
 PERIODS = ["in-port", "post-exit"]
 MAIN = "clean, same slot"
-SLOTS = {MAIN: ["slot"], "same slot and time from exit": ["slot", "step"]}
+SLOTS = {MAIN: ["slot", "gap"], "same slot and time from exit": ["slot", "gap", "step"]}
 LIKE_MATCHED = {"all windows": matched.EXIT[0], "clean": matched.ISOLATED}
 VERSIONS = [*LIKE_MATCHED, *SLOTS]
 
@@ -94,15 +101,18 @@ def same_slot(e, z, columns, copies):
 
 
 def like_matched(e, z, name):
-    """Return the same traces with the windows and weights of `flash_exit_matched`."""
+    """Return the same traces with the windows of `flash_exit_matched`, flashes and
+    empty slots balanced together."""
+    flash = matched.comparisons(e)[name]
+    mask, by, extra = flash
+    rows = np.flatnonzero(mask | matched.comparisons(e.assign(flash=~e.flash))[name][0])
+    group = e.loc[rows, by].to_numpy()
+    cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
+    f = e.flash.to_numpy()[rows]
+    w = matched.balance(cell, group + 2 * f, np.ones(len(rows)), groups=4)
     out = np.empty((1, 2, 2, z.shape[1]))
-    for i, table in enumerate((e, e.assign(flash=~e.flash))):  # flash, empty slot
-        mask, by, extra = matched.comparisons(table)[name]
-        rows = np.flatnonzero(mask)
-        group = e.loc[rows, by].to_numpy()
-        cell = e.loc[rows, ["session", "gap", *extra]].to_numpy(float)
-        w = matched.balance(cell, group, np.ones(len(rows)))
-        out[0, i] = [mean_trace(w * (group == g), z[rows]) for g in (0, 1)]
+    for i, on in enumerate((True, False)):  # flash, empty slot
+        out[0, i] = [mean_trace(w * (group == g) * (f == on), z[rows]) for g in (0, 1)]
     return out
 
 
@@ -127,6 +137,7 @@ def measures(y):
         "size, flash": window_peak(y[:, 0], matched.MS),
         "size, empty slot": window_peak(y[:, 1], matched.MS),
         "size, flash minus empty slot": window_peak(added, matched.MS),
+        "-40 to 0 ms, flash minus empty slot": added[..., :40].mean(-1),
     }
 
 
@@ -137,22 +148,29 @@ def report(done):
         for version, y in traces.items():
             for measure, v in measures(y).items():
                 change = v[:, 1] - v[:, 0]
-                low, high = (
-                    np.nanpercentile(change[1:], [2.5, 97.5])
+                low, high, undefined = (
+                    (
+                        *np.nanpercentile(change[1:], [2.5, 97.5]),
+                        np.isnan(change[1:]).mean(),
+                    )
                     if len(change) > 1
-                    else (np.nan, np.nan)
+                    else (np.nan, np.nan, np.nan)
                 )
-                rows.append([version, measure, mouse, *v[0], change[0], low, high])
+                rows.append(
+                    [version, measure, mouse, *v[0], change[0], low, high, undefined]
+                )
     df = pd.DataFrame(
-        rows, columns="version measure mouse in_port post_exit change low high".split()
+        rows,
+        columns="version measure mouse in_port post_exit change low high undefined".split(),
     )
     for key, g in df.groupby(["version", "measure"], sort=False):
         text = "  ".join(
-            f"{name} {g[name].mean():.2f} ± {g[name].sem():.2f}"
+            f"{name} {g[name].mean():.2f} ± {g[name].sem():.2f} ({g[name].count()} mice)"
             for name in ("in_port", "post_exit", "change")
         )
         each = "  ".join(
             f"{r.mouse} {r.change:.2f} [{r.low:.2f}, {r.high:.2f}]"
+            + f" ({r.undefined:.0%} of draws undefined)" * (r.undefined > 0)
             for r in g.itertuples()
         )
         print(" | ".join(key), "|", text, "|", each)
