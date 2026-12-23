@@ -146,7 +146,7 @@ SIMULATED_UNITS = 24
 SIMULATION_SEED = 20261223
 HISTORY_MS = 110  # the history basis ends at 100 ms
 MAX_PER_BIN = 0.5  # a limit against runaway of the simulated history
-CALIBRATIONS = 6  # draws that set the constant; the last one is used
+CALIBRATIONS = 14  # draws of the bisection for the constant; the closest is used
 SAVED_TOLERANCE = 1e-6
 WINDOWS, VIDEO = "stimulus_windows_me.npz", "video_me_features.npz"
 DESIGN = "common_design_me.npy"
@@ -333,12 +333,17 @@ def simulated_units(prepared: dict, saved: Path | None) -> list[dict]:
             counts = rng.poisson(rate)
         else:
             terms, history = other_terms(prepared, units[i], saved, valid)
-            log_rate = np.log(shape_of_rate) + terms
-            log_rate += np.log(spikes[i] / np.exp(log_rate[valid]).sum())
-            for _ in range(CALIBRATIONS):  # the history changes the spike count
-                counts = spikes_with_history(log_rate.reshape(shape), history, rng)
-                counts = counts.ravel()
-                log_rate += np.log(spikes[i] / counts[valid].sum())
+            log_rate = (np.log(shape_of_rate) + terms).reshape(shape)
+            log_rate += np.log(spikes[i] / np.exp(log_rate.ravel()[valid]).sum())
+            # The history changes the spike count, for some units steeply.
+            low, high, miss = -6.0, 6.0, np.inf
+            for _ in range(CALIBRATIONS):
+                middle = (low + high) / 2
+                draw = spikes_with_history(log_rate + middle, history, rng).ravel()
+                ratio = max(draw[valid].sum(), 1) / spikes[i]
+                low, high = (middle, high) if ratio < 1 else (low, middle)
+                if abs(np.log(ratio)) < miss:
+                    miss, counts = abs(np.log(ratio)), draw
             print(f"unit {units[i]['unit_id']}: {spikes[i]:.0f} real spikes, "
                   f"{counts[valid].sum()} simulated", flush=True)  # fmt: skip
         out.append({**units[i], "spike_times": np.repeat(times.ravel(), counts)})
