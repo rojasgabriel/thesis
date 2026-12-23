@@ -42,7 +42,7 @@ REGION_COLORS = {
     "Isocortex": "#8A6A2F",
     "HPF": "#7F8F2E",
     "TH": "#6B5B95",
-    "root": "0.75",
+    "root": "0.7",
     "void": "#9CC5D3",
     "other": "0.25",
 }

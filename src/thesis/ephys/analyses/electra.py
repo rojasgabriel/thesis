@@ -104,6 +104,8 @@ one class for the whole isocortex.
 Needs its own environment (never the thesis environment). From the repository,
 with <survey> the folder of <mouse>.ap.bin and .meta:
 
+Set CUDA_VISIBLE_DEVICES= in the job itself (Slurm drops it from the submission).
+
     PYTHONPATH=src uv run src/thesis/ephys/analyses/electra.py features <survey> --jobs 8
     PYTHONPATH=src uv run src/thesis/ephys/analyses/electra.py control
     PYTHONPATH=src uv run src/thesis/ephys/analyses/electra.py predict
@@ -132,6 +134,7 @@ from ephysatlas.feature_calculators.base import BaseFeatureCalculator
 from ephysatlas.feature_calculators.types import RawSnippet
 from ibldsp.voltage import detect_bad_channels
 from joblib import Parallel, delayed
+from matplotlib.colors import to_rgb
 from scipy import signal, stats
 
 from thesis.plotting import (
@@ -634,20 +637,25 @@ def plot(channels: pd.DataFrame, borders: pd.DataFrame) -> None:
                 part = channels[
                     (channels["subject"] == subject) & (channels["shank"] == shank)
                 ]
-                # The two sites of a row side by side.
-                side = part.groupby("z").cumcount() / 2
                 for x, kind in ((0, "plan"), (1.5, "transformer"), (2.6, "xgboost")):
                     color = [
-                        REGION_COLORS.get(r, REGION_COLORS["other"]) for r in part[kind]
+                        to_rgb(REGION_COLORS.get(r, REGION_COLORS["other"]))
+                        for r in part[kind]
                     ]
-                    axis.bar(
-                        x + side, 15, 0.5, part["z"] - 7.5, color=color, align="edge"
+                    # The two sites of a row side by side.
+                    axis.imshow(
+                        np.reshape(color, (-1, 2, 3)),
+                        extent=(x, x + 1, -7.5, 5752.5),
+                        origin="lower",
+                        aspect="auto",
+                        interpolation="nearest",
                     )
                 probability = part.groupby("z")["transformer_probability"].mean()
                 axis.plot(3.9 + probability, probability.index, color="black", lw=0.7)
                 for x in (3.9, 4.9):
                     axis.axvline(x, color=REFERENCE_COLOR, lw=0.6)
-                axis.set_xlim(-0.1, 5)
+                axis.plot([5.2, 5.2], FLASH_BAND_UM[subject], color="black", lw=2.5)
+                axis.set_xlim(-0.1, 5.7)
                 axis.set_ylim(0, 5760)
                 axis.set_title(f"shank {shank}", fontsize=8)
                 axis.set_xticks(
@@ -660,8 +668,21 @@ def plot(channels: pd.DataFrame, borders: pd.DataFrame) -> None:
                     ],
                     rotation=90,
                 )
-                if shank:
-                    axis.set_yticklabels([])
+                axis.set_yticks(
+                    [0, 1000, 2000, 2872, 4000, 5000],
+                    ["0", "1000", "2000", "banks\njoin", "4000", "5000"]
+                    if shank == 0
+                    else [],
+                )
+            axes[row, 0].text(
+                5.5,
+                np.mean(FLASH_BAND_UM[subject]),
+                "flash response",
+                rotation=90,
+                va="center",
+                ha="center",
+                fontsize=7,
+            )
             axes[row, 0].set_ylabel(f"{subject}: distance from tip (µm)")
 
             axis = axes[row, 4]
@@ -689,7 +710,14 @@ def plot(channels: pd.DataFrame, borders: pd.DataFrame) -> None:
             if subject == "GRB061":
                 low, high = CSD_OFFSET_UM - 200, CSD_OFFSET_UM + 200
                 axis.axhspan(low, high, color="0.9", zorder=0)
-                axis.text(2.45, high, "flash CSD ± 200 µm", color="0.4", ha="right")
+                axis.text(
+                    2.45,
+                    high,
+                    "flash CSD ± 200 µm",
+                    color="0.4",
+                    va="bottom",
+                    ha="right",
+                )
             axis.set_xlim(-0.5, 2.5)
             axis.set_xticks(range(3), [b.replace("-", "-\n") for b in BORDERS])
             axis.set_ylabel("predicted − planned border (µm)")
@@ -697,14 +725,15 @@ def plot(channels: pd.DataFrame, borders: pd.DataFrame) -> None:
         low, high = limits[:, 0].min(), limits[:, 1].max()
         for axis in axes[:, 4]:
             axis.set_ylim(low - 0.1 * (high - low), high)
-        for region, z, text in (
-            ("void", 4600, "outside the brain"),
-            ("Isocortex", 3030, "cortex"),
-            ("root", 2470, "fibers"),
-            ("HPF", 1740, "hippocampus"),
-            ("TH", 650, "thalamus"),
+        for shank, region, z, text in (
+            (0, "void", 4600, "outside the brain"),
+            (0, "Isocortex", 3030, "cortex"),
+            (0, "HPF", 1740, "hippocampus"),
+            (0, "TH", 500, "thalamus"),
+            (2, "root", 2550, "fibers"),
+            (3, "other", 1400, "other region"),
         ):
-            axes[0, 0].text(
+            axes[0, shank].text(
                 1.25,
                 z,
                 text,
