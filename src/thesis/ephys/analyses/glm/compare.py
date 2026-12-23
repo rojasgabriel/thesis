@@ -58,6 +58,7 @@ from thesis.ephys.analyses.glm.checks import (
     OUT,
     PSTH_MS,
     by_mouse,
+    rebase,
 )
 from thesis.ephys.analyses.glm.flash_recovery import CENTERS_S
 from thesis.ephys.analyses.glm.kernels import M5_END_MS, load
@@ -157,6 +158,8 @@ def main() -> None:
     if len(models) < 2:
         raise SystemExit("Give two models or more.")
     data = [pickle.loads((OUT / m / "checks_units.pkl").read_bytes()) for m in models]
+    for d in data:
+        rebase(d)  # the peaks are not in the saved file
     ids = [[[u["id"] for u in d["units"]] for d in m] for m in data]
     if any(i != ids[0] for i in ids):
         raise ValueError(f"{models} were not fit on the same units.")

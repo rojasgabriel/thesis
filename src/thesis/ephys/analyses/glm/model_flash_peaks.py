@@ -25,8 +25,10 @@ Comparison: the observed rate against the rate of the final refit of each unit
   unit's mean observed rate from 0.5 s before to 1.5 s after the first flash
   of each trial (`exit_flash_pairs.mean_rate`, the normalization of the
   observed peaks; until 2026-11-13: the mean over all valid bins); baseline = the in-port rate
-  from -40 to 0 ms of the last in-port flash, the same for both periods; peak
-  = the mean over the bins within 20 ms of the largest observed bin from 30
+  from -40 to 0 ms of the last in-port flash, the same for both periods, so
+  the change (after exit minus in port) does not depend on it and the
+  pre-stimulus baseline (Gabriel, 2026-12-17) gives the same change; peak
+  = the mean over the bins within 10 ms of the largest observed bin from 0
   to 120 ms (`peaks.window_peak`), minus that baseline. Every version is
   measured in the window of the observed peak, so the model is not measured
   at its own peak (until 2026-11-12: the largest bin of each version). Each

@@ -65,9 +65,13 @@ sets stays visible):
   the last two with IFI >= 200 ms only (`checks.LONG_GAP_SLOTS`). A test fold
   is 10% of the trials (13 to 30 trials), too few flashes per 40-ms IFI slot,
   so the IFIs are pooled; the per-slot flash counts of each fold are in the
-  JSON. Response = `peaks.window_peak` (mean within +-20 ms of the largest
-  10-ms bin from 30 to 120 ms) minus the mean from -40 to 0 ms of the same
-  flashes of the same set; a set with fewer than `MIN_SET_FLASHES` (10)
+  JSON. Response = `peaks.window_peak` (mean within +-10 ms of the largest
+  10-ms bin from 0 to 120 ms, found in one half of the trials of the set and
+  measured in the other half, mean of `HALVES` splits: a peak found on the same
+  trials is larger in the small set) minus the pre-stimulus level of the same set
+  (the mean from -40 to 0 ms before the first flash of its trials; Gabriel,
+  2026-12-17; until then the mean from -40 to 0 ms of the same flashes);
+  a set with fewer than `MIN_SET_FLASHES` (10)
   flashes has no value (the IFI >= 200 ms groups have 2 to 13 flashes per
   test fold in GRB068, so most of their folds have no value);
 - Fano factor of the spike count in the fixed window -0.5 to +0.5 s around the
@@ -134,6 +138,7 @@ from thesis.plotting import (
 
 N_RANDOM = 1000
 SEED = 20261211
+HALVES = 10  # random halves of the trials for the peak of a flash response
 # Fewest flashes for a response of a set: lower than `flash_recovery.MIN_FLASHES`
 # (15), so that the first flash of a test fold of 13 trials (GRB068) counts.
 MIN_SET_FLASHES = 10
@@ -266,14 +271,38 @@ def unit_pieces(y, valid, prepared, flash_rows, offsets, spans, fano_bins, fano_
     return scale, pieces
 
 
+def split_peak(M, scale, sums, flashes):
+    """Window peak of each set in M, found in one half of its trials and
+    measured in the other half. A half without flashes is left out."""
+    half = np.random.default_rng(SEED).random((HALVES, M.shape[1])).argsort(1)
+    half = half % 2 == 0
+    peaks = []
+    for h in half:
+        a, b = (
+            M @ (g[:, None] * sums) / (M @ (g * flashes))[:, None] / scale
+            for g in (h, ~h)
+        )
+        bad = np.isnan(a + b).any(-1)
+        for x, other in ((a, b), (b, a)):
+            peaks.append(
+                np.where(bad, np.nan, window_peak(x, CENTERS_MS, latency_from=other))
+            )
+    return np.nanmean(peaks, 0)
+
+
 def unit_values(M, scale, pieces, shared) -> dict:
     """Each neural measure of one unit for the trial sets in rows of M (float)."""
     with np.errstate(invalid="ignore", divide="ignore"):
         out = {"mean firing rate": (M @ pieces["count"]) / (M @ shared["bins"]) / scale}
-        for key in FLASHES:
+        traces = {
+            key: (M @ pieces[key]) / (M @ shared["flashes"][key])[:, None] / scale
+            for key in FLASHES
+        }
+        # the pre-stimulus level of the same set: -40 to 0 ms before the first flash
+        prestim = traces["first flash"][:, BASELINE].mean(-1)
+        for key in traces:
+            peak = split_peak(M, scale, pieces[key], shared["flashes"][key]) - prestim
             count = M @ shared["flashes"][key]
-            trace = (M @ pieces[key]) / count[:, None] / scale
-            peak = window_peak(trace, CENTERS_MS) - trace[:, BASELINE].mean(-1)
             out[key] = np.where(count >= MIN_SET_FLASHES, peak, np.nan)
         ok = M @ shared["fano_ok"]
         m1 = (M @ pieces["fano"]) / ok

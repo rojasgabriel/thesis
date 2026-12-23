@@ -80,7 +80,11 @@ f. Spike duration: the labdata waveform metric, median over the unit's
 Pooled medians: hierarchical bootstrap (mice, then units); the median of
 each mouse is an open marker. No GLM fits, no video. The exit comes with
 sounds (go cue before it); they do not change the flash measure, whose
-baseline is the 40 ms before each flash.
+baseline is the 40 ms before each flash. This is the check "40 ms before each
+flash", not the pre-stimulus baseline (Gabriel, 2026-12-17): as in
+`unit_tracking`, the question is whether the change of each unit is stable,
+and the pre-stimulus baseline would add the higher firing before post-exit
+flashes, which is common to the units of a session.
 
 Writes `figures/unit_tracking/movement.svg` and
 `results/unit_tracking/movement.json`.

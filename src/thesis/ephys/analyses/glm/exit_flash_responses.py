@@ -16,13 +16,16 @@ left out: the response to the flash before falls into their windows.
   grid; a window must lie fully inside the valid interval.
 - Measures, per unit and group, from the trial mean in 10-ms bins: the rate
   before the flash (mean from -40 to 0 ms), the peak above it (since
-  2026-11-15 `peaks.window_peak`: the mean over ±20 ms around the largest bin
-  from 30 to 120 ms, minus that rate; before, the largest bin), and the model
+  2026-11-15 `peaks.window_peak`: the mean over ±10 ms around the largest bin
+  from 0 to 120 ms, minus that rate; before, the largest bin), and the model
   miss (observed peak minus
   the mean peak of `DRAWS` Poisson draws of the held-out model rate of the
   same bins, which carries the same noise bias). Values are divided by the
   mean observed rate of the unit over all valid bins. Latency: the peak bin of
-  the pooled mean trace.
+  the pooled mean trace. The rate before each flash, not the pre-stimulus
+  baseline (Gabriel, 2026-12-17), is used on purpose: the gain test (panel c)
+  needs the level before the flash and the peak above it as two measures. For
+  the first flash of a trial the rate before it is the pre-stimulus rate.
 - Gain test (panel c): for an after-exit group at a gap, the peak and the
   rate before the flash, each over the in-port value at the same gap. A pure
   gain on all activity puts the point on the identity line. The report says
@@ -31,8 +34,8 @@ left out: the response to the flash before falls into their windows.
 - Group (`--group`): "excited" (default), the flash-excited units of
   `flash_excited_units.json` (`peaks.excited_units`); "flash-suppressed", the units whose
   flash weights are below 0 (`flash_weight_check.json`, weight + 1.96 SE < 0),
-  with the dip (the rate before the flash minus the mean over ±20 ms around
-  the smallest bin from 30 to 120 ms) in place of the peak; outputs with
+  with the dip (the rate before the flash minus the mean over ±10 ms around
+  the smallest bin from 0 to 120 ms) in place of the peak; outputs with
   `_flash_suppressed`.
 - Units: the units of the group,
   pooled over eligible mice in each group. Intervals: hierarchical bootstrap (mice, then units),
@@ -72,7 +75,7 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from thesis.ephys.analyses.glm import dmat, flash_movement, peaks
+from thesis.ephys.analyses.glm import dmat, peaks
 from thesis.ephys.analyses.glm.fit import (
     build_unit_counts,
     cross_validation_partitions,
@@ -80,6 +83,7 @@ from thesis.ephys.analyses.glm.fit import (
 )
 from thesis.ephys.analyses.glm.flash_kernels import SESSIONS
 from thesis.ephys.analyses.glm.peaks import LAGS_MS
+from thesis.ephys.analyses.glm.results import raw_contribution
 from thesis.ephys.units import fetch_unit_table
 from thesis.plotting import (
     FIGURE_STYLE,
@@ -110,7 +114,51 @@ BOOTSTRAPS = 2000
 MIN_FLASHES = 12
 CENTERS_S = (LAGS_MS.reshape(-1, 10).mean(-1) + 0.5) / 1000
 BASELINE = (CENTERS_S >= -0.04) & (CENTERS_S < 0)
-PEAK = (CENTERS_S >= 0.03) & (CENTERS_S < 0.12)
+PEAK = (CENTERS_S >= 0) & (CENTERS_S < 0.12)  # the peak search of `peaks`
+
+
+def held_out_rates(
+    counts, raw_history, common, metadata, record, partitions, requested
+):
+    """Reconstruct saved fold predictions and remove only the raw interaction."""
+    width = int(metadata["base_columns"]) + int(record["components"])
+    removed = [
+        i
+        for i, name in enumerate(metadata["column_names"])
+        if name.startswith(f"{dmat.FLASH_AFTER_EXIT}_basis")
+    ]
+    if not removed:
+        raise ValueError("The saved design has no flash × exit block.")
+    predicted = np.full((2, len(counts)), np.nan)
+    folds = iter(record["folds"])
+    for part in partitions:
+        spikes = counts[part["test"]].sum()
+        if spikes <= 0:
+            continue
+        fold = next(folds, None)
+        if fold is None or not np.isclose(spikes, fold["test"]["observed_spikes"]):
+            raise ValueError("Saved fold and observed test spikes differ.")
+        weights = np.asarray(fold["coefficients"], dtype=float)
+        if len(weights) != width + dmat.HISTORY_COLUMNS:
+            raise ValueError("Saved fold and design dimensions differ.")
+        rows = part["test"] & requested
+        if not rows.any():
+            continue
+        history, _, _ = dmat.training_zscore(raw_history, part["fit"])
+        design = np.asarray(common[rows, :width])
+        log_rate = (
+            float(fold["intercept"])
+            + design @ weights[:width]
+            + history[rows] @ weights[width:]
+        )
+        contribution = raw_contribution(design, weights, metadata, removed)
+        predicted[0, rows] = np.exp(log_rate)
+        predicted[1, rows] = np.exp(log_rate - contribution)
+    if next(folds, None) is not None:
+        raise ValueError("Too many saved folds for the reconstructed trial split.")
+    if not np.isfinite(predicted[:, requested]).all():
+        raise ValueError("A selected flash window has no finite held-out prediction.")
+    return predicted
 
 
 def trace(rate: np.ndarray) -> np.ndarray:
@@ -233,7 +281,7 @@ def session_values(
         spikes = table.loc[unit_id, "spike_times_s"]
         counts = build_unit_counts(prepared["alignments"], spikes)
         history = dmat.build_unit_history(prepared["alignments"], spikes)
-        predicted = flash_movement.held_out_rates(
+        predicted = held_out_rates(
             counts, history, common, metadata, records[unit_id], partitions, requested
         )[0]
         scale = (counts * valid).sum() / (valid.sum() * dmat.BINWIDTH_S)

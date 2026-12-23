@@ -29,18 +29,15 @@ unit; and the IFI groups against each other. Observed data only, no model.
   first-flash windows of `checks`). The same baseline is taken off the in-port
   and the post-exit traces (the rule of `peaks.py`), so the higher rate
   before a post-exit flash stays visible as a shift of the trace above 0.
-- Response: `peaks.window_peak` of each unit's trace (the mean within ±20 ms
-  of its largest 10-ms bin with a center from 30 to 120 ms) minus the
-  baseline. Summary: mean ± SEM over units (the sampling unit is the unit; the
+- Response: the split-half peak of each unit of `checks`
+  (`peaks.split_half_peak`: the mean within ±10 ms of its largest 10-ms bin
+  from 0 to 120 ms, found in one half of the trials and measured in the other
+  half) minus the baseline. Summary: mean ± SEM over units (the sampling unit is the unit; the
   units of all mice are pooled; per-mouse counts are in the JSON).
 - Why the number is not the top of the mean trace: each unit has its own
-  peak bin, the peak is a 40-ms mean and not one bin, and the search starts
-  at 30 ms. Post-exit, many units peak at 20-30 ms, before the search window,
-  so the tallest bin of the mean trace there is not in the measure. The dotted
-  line in a, b marks the start of the search; the dot next to each trace is
-  the value of c, at the median peak latency of the units. The dots sit above
-  the mean traces: each unit's own largest bin is taken, which noise biases
-  upward (some units peak at the 115-ms edge).
+  peak time, and the peak is a 20-ms mean and not one bin. The dot next to each
+  trace in a, b is the value of c, at the median time of the largest bin of
+  the units (all trials).
 
 Panels: a, b, mean ± SEM over units of the trace of each IFI, in-port and
 post-exit (light to full period color: short to long IFI); c, the response of
@@ -68,7 +65,7 @@ from matplotlib.colors import to_rgb
 from thesis.ephys.analyses.glm.checks import CENTERS_MS, OUT
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE
 from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ
-from thesis.ephys.analyses.glm.peaks import PEAK_MS, window_peak
+from thesis.ephys.analyses.glm.peaks import PEAK_MS
 from thesis.plotting import (
     FIGURE_STYLE,
     PERIOD_COLORS,
@@ -115,7 +112,18 @@ def main() -> None:
             [[u["trace", get(k)][0] for _, get in PERIODS.values()] for _, u in units]
         )
         traces -= prestim[:, None, None]
-        keep = np.isfinite(traces).all((1, 2)) & np.isfinite(prestim)
+        # unit, period
+        peak = (
+            np.array(
+                [
+                    [u["split-half peak", get(k)][0] for _, get in PERIODS.values()]
+                    for _, u in units
+                ]
+            )
+            - prestim[:, None]
+        )
+        # a split-half peak is NaN when all flashes of the group come from one trial
+        keep = np.isfinite(traces).all((1, 2)) & np.isfinite(peak).all(1)
         present = sorted(set(subjects[keep]))
         if present != mice:
             report["dropped"][label] = {
@@ -123,8 +131,7 @@ def main() -> None:
                 for i, p in enumerate(PERIODS)
             }
             continue
-        traces = traces[keep]
-        peak = window_peak(traces, CENTERS_MS)  # unit, period
+        traces, peak = traces[keep], peak[keep]
         latency = CENTERS_MS[SEARCH][traces[..., SEARCH].argmax(-1)]
         sem = peak.std(0, ddof=1) / np.sqrt(len(peak))
         change = peak[:, 1] - peak[:, 0]
@@ -183,15 +190,10 @@ def main() -> None:
                     transform=axis.transAxes, ha="left", va="top", fontsize=6.5,
                 )  # fmt: skip
             axis.axvline(0, color=REFERENCE_COLOR, ls="--", lw=0.7)
-            axis.axvline(PEAK_MS[0], color=REFERENCE_COLOR, ls=":", lw=0.8)
             axis.axhline(0, color=REFERENCE_COLOR, lw=0.6)
             axis.set_xlim(CENTERS_MS[0] - 5, CENTERS_MS[-1] + 5)
             axis.set_xlabel("time from the flash (ms)")
             axis.set_title(f"{name} flashes", color=color, fontsize=8)
-        trace_axes[0].text(
-            PEAK_MS[0] + 2, 0.02, "peak search\nfrom 30 ms", color="0.45",
-            transform=trace_axes[0].get_xaxis_transform(), fontsize=6, va="bottom",
-        )  # fmt: skip
         trace_axes[0].set_ylabel("firing rate ÷ mean,\nminus pre-stimulus")
 
         x = np.arange(len(groups))
