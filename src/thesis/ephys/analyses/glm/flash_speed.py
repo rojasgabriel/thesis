@@ -122,6 +122,7 @@ def summary(values):
     return dict(
         mice=values,
         mean=mean,
+        sem=se,
         ci=stats.t.interval(0.95, len(values) - 1, loc=mean, scale=se),
         p=stats.ttest_1samp(values, 0).pvalue,
     )

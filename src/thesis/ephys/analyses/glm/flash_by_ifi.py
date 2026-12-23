@@ -38,20 +38,24 @@ only; the JSON also reads the held-out prediction of the model.
   its own peak, which is mostly noise at short IFIs, and the number was not on
   the mean trace. Now each point of c is the mean of its trace in the gray band
   of a or b. At 40 ms the window also holds the response to the flash before.
-  Summary: mean ± SEM over units (the sampling unit is the unit; the units of
-  all mice are pooled; per-mouse counts are in the JSON).
-- JSON "each period alone": every IFI and period with all its units, also the
-  groups that are not in the figure, with the check "40 ms before each flash"
-  (the mean from -40 to 0 ms of the same flashes as the baseline) and the growth
-  of the response from 80 to >= 280 ms.
+- Summary: the sampling unit is the mouse. The units are averaged within each
+  mouse, then the mean of the mouse means ± SEM between mice; the JSON has the
+  95% t interval (df = mice - 1), the number of mice, the units and the value of
+  each mouse. JSON "check, pooled units" (the main result until 2026-12-23): mean
+  ± SEM over the units of all mice.
+- JSON "each period alone": every IFI and period with all its units, mean of
+  the mice that have units, also the groups that are not in the figure, with the
+  check "40 ms before each flash" (the mean from -40 to 0 ms of the same flashes
+  as the baseline) and the growth of the response from 80 to >= 280 ms.
 - JSON "model": mean of the mice ± SEM between mice, observed, the model in the
   same window, and the model in ±10 ms around the peak of its own mean trace at
   IFI >= 280 ms. The second reading shows how much of a too small prediction is
   only a late prediction.
 
-Panels: a, b, mean ± SEM over units of the trace of each IFI, in-port and
-post-exit (light to full period color: short to long IFI; gray: the window);
-c, the response of each IFI, in-port and post-exit.
+Panels: a, b, the trace of each IFI, in-port and post-exit, mean of the mice ±
+SEM between mice (light to full period color: short to long IFI; gray: the
+window); c, the response of each IFI, in-port and post-exit, mean of the mice ±
+SEM between mice (small open markers: each mouse).
 
 Writes results/glm/models/<model>/flash_by_ifi.json and
 figures/glm/models/<model>/flash_by_ifi.svg; run `checks` first:
@@ -71,10 +75,16 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
+from scipy.stats import sem
 
 from thesis.ephys.analyses.glm.checks import CENTERS_MS, OUT
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE
-from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ
+from thesis.ephys.analyses.glm.in_port_vs_exit import (
+    DIFFERENCE,
+    MIN_RATE_HZ,
+    POOLED,
+    across_mice,
+)
 from thesis.ephys.analyses.glm.peaks import (
     PEAK_HALF_MS,
     PEAK_MS,
@@ -87,6 +97,7 @@ from thesis.plotting import (
     PERIOD_COLORS,
     REFERENCE_COLOR,
     label_panels,
+    mouse_points,
     save_figure,
 )
 
@@ -107,13 +118,12 @@ def shade(color, k: int):
 def mean_sem(values) -> dict:
     """Return the mean and the SEM of the finite values, and their number."""
     values = values[np.isfinite(values)]
-    sem = values.std(ddof=1) / np.sqrt(len(values))
-    return {"mean": float(values.mean()), "sem": float(sem), "n": len(values)}
+    return {"mean": float(values.mean()), "sem": float(sem(values)), "n": len(values)}
 
 
 def all_groups(units, subjects) -> dict:
     """Return each IFI and period with all its units, and the growth with the IFI."""
-    out = {}
+    out, mice = {}, np.unique(subjects).tolist()
     for period, (_, get) in PERIODS.items():
         # IFI, unit, bin
         traces = np.array([[u["trace", get(k)][0] for _, u in units] for k in IFIS])
@@ -126,7 +136,11 @@ def all_groups(units, subjects) -> dict:
             response = dict(zip(IFIS, value - baseline, strict=True))
             growth = response[7] - response[2]
             out[f"{period}, {name}"] = {
-                **{IFIS[k]: mean_sem(v) for k, v in response.items()},
+                **{
+                    IFIS[k]: across_mice([v[subjects == m] for m in mice], mice)
+                    for k, v in response.items()
+                },
+                POOLED: {IFIS[k]: mean_sem(v) for k, v in response.items()},
                 "growth 80 to ≥280 ms, mean of mice": mean_sem(
                     np.array(
                         [np.nanmean(growth[subjects == m]) for m in np.unique(subjects)]
@@ -222,27 +236,32 @@ def main() -> None:
             [shared_window(traces[:, i], CENTERS_MS, p) for i, p in enumerate(PERIODS)],
             axis=1,
         )
-        sem = peak.std(0, ddof=1) / np.sqrt(len(peak))
         change = peak[:, 1] - peak[:, 0]
-        groups[k] = (traces, peak)
+
+        def by_mouse(values, owner=subjects[keep]):
+            return [values[owner == m] for m in mice]
+
+        # mouse, period(, bin): the mean of the units of each mouse
+        mouse_traces = np.array([v.mean(0) for v in by_mouse(traces)])
+        groups[k] = (mouse_traces, np.array([v.mean(0) for v in by_mouse(peak)]))
         report["ifi"][label] = {
             "units": ", ".join(f"{m} {int((subjects[keep] == m).sum())}" for m in mice),
             "n_units": int(keep.sum()),
-            "post-exit minus in-port": {
-                "mean": float(change.mean()),
-                "sem": float(change.std(ddof=1) / np.sqrt(len(change))),
-            },
+            DIFFERENCE: across_mice(by_mouse(change), mice),
             **{
                 p: {
-                    "response_mean": float(peak[:, i].mean()),
-                    "response_sem": float(sem[i]),
-                    "pre-flash_level_mean": float(traces[:, i, BASELINE].mean()),
-                    "mean_trace": traces[:, i].mean(0).round(4).tolist(),
-                    "sem_trace": (traces[:, i].std(0, ddof=1) / np.sqrt(len(traces)))
-                    .round(4)
-                    .tolist(),
+                    "response": across_mice(by_mouse(peak[:, i]), mice),
+                    "pre-flash level": across_mice(
+                        by_mouse(traces[:, i, BASELINE].mean(-1)), mice
+                    ),
+                    "mean_trace": mouse_traces[:, i].mean(0).round(4).tolist(),
+                    "sem_trace": sem(mouse_traces[:, i]).round(4).tolist(),
                 }
                 for i, p in enumerate(PERIODS)
+            },
+            POOLED: {
+                DIFFERENCE: mean_sem(change),
+                **{p: mean_sem(peak[:, i]) for i, p in enumerate(PERIODS)},
             },
         }
     report["window"] = {p: window_label(p) for p in PERIODS}
@@ -252,7 +271,7 @@ def main() -> None:
     report["centers_ms"] = CENTERS_MS.tolist()
 
     with plt.rc_context(FIGURE_STYLE):
-        figure = plt.figure(figsize=(7.6, 2.5))
+        figure = plt.figure(figsize=(8.4, 2.5))
         grid = figure.add_gridspec(1, 3, wspace=1.0)
         trace_axes = [figure.add_subplot(grid[0, i]) for i in range(2)]
         trace_axes[1].sharey(trace_axes[0])
@@ -263,10 +282,9 @@ def main() -> None:
             lines = [("IFI", "0.3")]
             for k, (traces, _) in groups.items():
                 c = shade(color, k)
-                mean = traces[:, i].mean(0)
-                sem = traces[:, i].std(0, ddof=1) / np.sqrt(len(traces))
+                mean, half = traces[:, i].mean(0), sem(traces[:, i])
                 axis.fill_between(
-                    CENTERS_MS, mean - sem, mean + sem, color=c, alpha=0.2, lw=0
+                    CENTERS_MS, mean - half, mean + half, color=c, alpha=0.2, lw=0
                 )
                 axis.plot(CENTERS_MS, mean, color=c, lw=1.2)
                 lines.append((f"{IFIS[k]} ms", c))
@@ -290,13 +308,10 @@ def main() -> None:
 
         x = np.arange(len(groups))
         for i, (name, (color, _)) in enumerate(PERIODS.items()):
-            values = [g[1][:, i] for g in groups.values()]
-            mean = [v.mean() for v in values]
-            sem = [v.std(ddof=1) / np.sqrt(len(v)) for v in values]
-            summary.errorbar(
-                x + (i - 0.5) * 0.12, mean, sem, color=color, marker="o", ms=4,
-                lw=1.2, capsize=0,
-            )  # fmt: skip
+            values = np.array([g[1][:, i] for g in groups.values()]).T  # mouse, IFI
+            at = x + (i - 0.5) * 0.36
+            summary.plot(at, values.mean(0), color=color, lw=1.2)
+            mouse_points(summary, at, values, mice, color)
         summary.text(
             0.03, 0.97, "post-exit", color=PERIODS["post-exit"][0],
             transform=summary.transAxes, va="top", fontsize=7,
@@ -306,12 +321,13 @@ def main() -> None:
             transform=summary.transAxes, ha="right", va="bottom", fontsize=7,
         )  # fmt: skip
         summary.axhline(0, color=REFERENCE_COLOR, lw=0.6)
+        summary.margins(y=0.12)  # room for the two labels
         summary.set_xticks(x, [IFIS[k] for k in groups], fontsize=7)
         summary.set_xlabel("inter-flash interval (ms)")
         summary.set_ylabel("flash response (mean in the\nwindow minus pre-stimulus)")
         counts = {v["n_units"] for v in report["ifi"].values()}
         summary.set_title(
-            f"{counts.pop()} units, {len(mice)} mice, mean ± SEM"
+            f"{counts.pop()} units, mean of {len(mice)} mice ± SEM"
             if len(counts) == 1
             else "units: see JSON",
             color="0.3", fontsize=6.5,
@@ -322,7 +338,17 @@ def main() -> None:
     output.write_text(json.dumps(report, indent=1))
     print(output)
     for label, v in report["ifi"].items():
-        print(label, v["units"], *(f"{p} {v[p]['response_mean']:.2f}" for p in PERIODS))
+        print(
+            label, v["units"], *(f"{p} {v[p]['response']['mean']:.2f}" for p in PERIODS)
+        )
+        d, pooled = v[DIFFERENCE], v[POOLED][DIFFERENCE]
+        print(
+            f"   {DIFFERENCE}: {d['mean']:+.2f} ± {d['sem']:.2f}"
+            f" [{d['interval_95'][0]:+.2f}, {d['interval_95'][1]:+.2f}],"
+            f" {d['n_mice']} mice:",
+            ", ".join(f"{m} {x:+.2f}" for m, x in d["each mouse"].items()),
+            f"| {POOLED}: {pooled['mean']:+.2f} ± {pooled['sem']:.2f}",
+        )
 
 
 if __name__ == "__main__":

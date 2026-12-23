@@ -48,12 +48,14 @@ more). An IFI before of 120 ms is in neither group. In-port and post-exit apart.
   bins only, and an in-port window ends before the center exit.
 - Expected size ("scale"): the same comparison on the same flashes for a resource
   that each flash multiplies by a fraction (kept) and that recovers with a time
-  constant: 214 ms (`flash_recovery`, in-port, saved) or 820 ms (Li & Glickfeld,
-  2023). `SCALES` is not fitted here. In units of the fully recovered response.
+  constant: 214 ms (`flash_recovery`, in-port, saved; a check with pooled
+  flash-excited units) or 820 ms (Li & Glickfeld, 2023). `SCALES` is not fitted
+  here. In units of the fully recovered response.
 
-Status of the results (2026-12-23, from the check of each method step in
-`ifi_scale`, `history_steps`): the late in-port effect (50 to 95 ms, short minus
-long IFI before below 0) is probable, not proven. It is below 0 in all 14
+Status of the results (2026-12-23). A check changed the steps of the method one by
+one. It was made with scratch code that is not in this repository, so its numbers
+cannot be made again from here. The late in-port effect (50 to 95 ms, short
+minus long IFI before below 0) is probable, not proven. It is below 0 in all 14
 in-port versions of the method, but the window was chosen after the traces were
 seen, and the 95% interval includes 0 in 9 of the 14. The effect in the shared
 window (25 to 45 ms in-port) depends on the method: it goes from -0.29 to +0.13

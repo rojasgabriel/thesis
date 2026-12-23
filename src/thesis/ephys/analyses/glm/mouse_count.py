@@ -27,7 +27,7 @@ replacement, then units; median of all units and its 95% interval).
 
 Limits of (b): the resampled sets of few mice often hold the same mouse
 twice, so their spread between mice is too small and their interval too
-narrow (n = 4: median 0.44 against 0.52 today, IFI 40 ms); this fades as n
+narrow (n = 4: median 0.39 against 0.44 today, IFI 40 ms); this fades as n
 grows and hides most of the narrowing, so the resampled curve understates
 it. The new mice can only be copies of today's 4 mice, so the
 between-mouse spread is that of 4 mice, which 4 mice estimate poorly. A fifth
