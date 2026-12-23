@@ -1,12 +1,17 @@
 """Does the in-port flash response come earlier after a longer IFI, or only get larger?
 
 Averages only: no model fit. The plan below was fixed on 2026-12-22, before the
-result was seen (Gabriel, in the coordinating thread).
+result was seen (Gabriel, in the coordinating thread). Two corrections were made
+on 2026-12-23 after the review, when the first result was known: the thinning
+probability q of the noise control, and split halves with no trace, which are
+now left out of the size at the own peak. The rule for "resolved" and the
+reading of the post-exit difference (last items below) were also made stricter
+then. The windows, groups, contrasts and units did not change.
 
 Question: the growth of the in-port response from an IFI of 80 ms to one of
 280 ms or more is read in a fixed window (25 to 45 ms). After a last IFI of 40
-to 120 ms much of the in-port response comes at 50 to 95 ms
-(`flash_history`). So part of the growth can be a shift in time. If the
+to 120 ms much of the in-port response comes at 50 to 95 ms (seen in PR 164, not
+merged). So part of the growth can be a shift in time. If the
 response comes earlier after a long IFI, the adaptation and the earlier
 post-exit response can be one effect. Then the post-exit minus in-port
 difference in time must go away at the same IFI. This test tries to break that
@@ -43,31 +48,45 @@ hypothesis.
   no flash for 120 ms or more after them.
 - Noise: a small response can look late only because of noise. Control: in
   each of `DRAWS` draws, the flashes and empty slots of the 280 ms group are
-  subsampled to the counts of the 80 ms group, and each spike is kept with the
-  probability q = (size 80 ms ÷ size 280 ms)^2 (sizes at the own peak). The
-  25% time does not change with the size; the noise does. Thinning scales the
-  response by q and the Poisson noise SD by sqrt(q), so this q gives the
-  response-to-noise ratio of the 80 ms group (with the same baseline rate).
-  The median 25% time of the draws and the share of draws with no defined time
-  are printed. If a size is not above 0, no thinning is done; that is printed.
+  subsampled to the counts of the 80 ms group (a group with fewer keeps all),
+  and each spike is kept with the probability q. The 25% time does not change
+  with the size; the noise does. Thinning scales the response by q and the
+  Poisson noise SD by sqrt(q). The noise variance of flash minus empty slot is
+  also proportional to V, the sum of the squared cell weights ÷ the square of
+  their sum, flashes plus empty slots (`noise_factor`), so it is larger with
+  fewer events. The response-to-noise ratio of the 80 ms group thus needs
+  q = (size 80 ms ÷ size 280 ms)^2 x V of the draw ÷ V of the 80 ms group
+  (sizes at the own peak; the same baseline rate in both groups; the noise of
+  the evoked spikes is left out). q cannot be above 1: then the 280 ms group is
+  noisier than the 80 ms group without thinning, the match is not reached, and
+  the value of that mouse is no control for noise. If a size is not above 0
+  there is no ratio to match and no thinning. Both cases are printed for each
+  mouse, with the median 25% time of the draws, the share of draws with no
+  defined time, and the reached part of the ratio, sqrt(q ÷ q needed).
 - Size without a fixed window: the mean within `PEAK_HALF_MS` of the own peak
   of each group (search 0 to `END_MS`), the peak time from one half of the
-  trials and the value from the other half (`SPLITS` random halves, both ways).
-  Next to it the fixed window: 25 to 45 ms in-port, 15 to 35 ms post-exit (the
-  windows of `peaks.shared_window` on #164). Growth = 280 ms or more minus 80
-  ms. The part of the fixed-window growth that is not in the own-peak growth is
-  a shift in time.
+  trials and the value from the other half (`SPLITS` random halves, both ways;
+  a pair with a half that has no trace, because no cell has both kinds, is left
+  out, and the share is printed). Next to it the fixed window (`FIXED`): 25 to
+  45 ms in-port, 15 to 35 ms post-exit. Growth = 280 ms or more minus 80 ms. The
+  part of the fixed-window growth that is not in the own-peak growth is a shift
+  in time.
 - Post-exit: the same measures by IFI, and post-exit minus in-port at the same
-  IFI. If the difference in time stays at the same IFI, adaptation to the last
-  flash does not explain the earlier post-exit response.
+  IFI. A difference in time that stays at the same IFI speaks against
+  adaptation to the last flash as the full explanation of the earlier post-exit
+  response, but only if its interval leaves out 0. The post-exit time is not
+  defined in each mouse at each IFI, so the post-exit means at different IFIs
+  come from different sets of mice: they show no trend over IFI.
 
 Sampling unit: the mouse. Mean of the mice ± SEM, the value of each mouse, and
 the 95% t interval over the mice (df = mice - 1). A mouse with no defined value
-is left out of that mean; the number of mice is printed.
+is left out of that mean; the number of mice is printed. One rule for growth and
+shift: an effect is resolved only if this interval leaves out 0.
 
-Figure: a, in-port flash minus empty slot by last IFI (mean of the mice); b,
-25% time against last IFI, in-port and post-exit; c, growth (280 ms or more
-minus 80 ms) in the fixed window against growth at the own peak. Writes
+Figure: a, in-port flash minus empty slot by last IFI (mean of the mice ± SEM);
+b, 25% time against last IFI, in-port and post-exit, with the number of mice of
+each post-exit mean; c, growth (280 ms or more minus 80 ms) in the fixed window
+against growth at the own peak. Writes
 results/glm/flash_ifi_timing.json and figures/glm/flash_ifi_timing.svg; run
 `checks` first:
 
@@ -200,12 +219,19 @@ def added(z, w, flash):
     return f @ z / f.sum() - x @ z / x.sum()
 
 
+def noise_factor(w, flash):
+    """Return the noise variance of `added` for a variance of 1 of each event."""
+    with np.errstate(invalid="ignore"):
+        return sum((v**2).sum() / v.sum() ** 2 for v in (w[flash], w[~flash]))
+
+
 def cells(e, rows):
     return np.column_stack([e["last"].clip(upper=7), e.slot])[rows]
 
 
 def own_peak(e, z, rows, rng):
-    """Return the split-half size at the own peak of flash minus empty slot."""
+    """Return the split-half size at the own peak of flash minus empty slot, and
+    the share of values left out because a half has no trace."""
     trial, flash, cell = (
         e.trial.to_numpy()[rows],
         e.flash.to_numpy()[rows],
@@ -220,8 +246,11 @@ def own_peak(e, z, rows, rng):
             for h in (True, False)
         ]
         for a, b in ((0, 1), (1, 0)):
-            values.append(window_peak(y[b], MS, y[a], end_ms=END_MS))
-    return float(np.nanmean(values))
+            # argmax of a NaN trace is its first bin: a false window
+            ok = np.isfinite(y[a]).all() and np.isfinite(y[b]).all()
+            values.append(window_peak(y[b], MS, y[a], end_ms=END_MS) if ok else np.nan)
+    out = np.isnan(values)
+    return float(np.nanmean(values)) if not out.all() else np.nan, float(out.mean())
 
 
 def measures(e, z, rows, period, rng):
@@ -230,10 +259,12 @@ def measures(e, z, rows, period, rng):
     w = weights(cells(e, rows), flash, np.ones(len(rows)))
     y = added(z[rows], w, flash)
     lo, hi = FIXED[period]
+    own, left_out = own_peak(e, z, rows, rng)
     return {
         "25% time (ms)": float(evoked_time(y, 0.25, END_MS, baseline=0)),
         "fixed window": float(y[(MS >= lo) & (MS < hi)].mean()),
-        "own peak, split half": own_peak(e, z, rows, rng),
+        "own peak, split half": own,
+        "split halves left out": left_out,
         "-40 to 0 ms": float(y[:40].mean()),
         "flashes": int((w[flash] > 0).sum()),
         "empty slots": int((w[~flash] > 0).sum()),
@@ -245,12 +276,15 @@ def measures(e, z, rows, period, rng):
     }, y
 
 
-def thinned(e, z, counts, long, scale, rows_short, rows_long, q, rng):
+def thinned(e, z, counts, long, scale, rows_short, rows_long, ratio, rng):
     """Return the 25% times of `DRAWS` draws of the 280 ms group, subsampled to
-    the counts of the 80 ms group and thinned with probability `q`."""
+    the counts of the 80 ms group and thinned to its response-to-noise ratio, and
+    the q that each draw needs. `ratio`: size 80 ms ÷ size 280 ms, or NaN."""
     flash = e.flash.to_numpy()
     where = {r: k for k, r in enumerate(long)}
-    times = []
+    w = weights(cells(e, rows_short), flash[rows_short], np.ones(len(rows_short)))
+    noise_short = noise_factor(w, flash[rows_short])
+    times, needed = [], []
     for _ in range(DRAWS):
         rows = np.concatenate(
             [
@@ -263,19 +297,22 @@ def thinned(e, z, counts, long, scale, rows_short, rows_long, q, rng):
                 for n in [(flash[rows_short] == f).sum()]
             ]
         )
+        w = weights(cells(e, rows), flash[rows], np.ones(len(rows)))
+        q = ratio**2 * noise_factor(w, flash[rows]) / noise_short
         y = z[rows]
         if q < 1:
             c = counts[[where[r] for r in rows]]
             y = np.einsum("eum,u->em", rng.binomial(c, q), scale)
-        w = weights(cells(e, rows), flash[rows], np.ones(len(rows)))
+        needed.append(q)
         times.append(evoked_time(added(y, w, flash[rows]), 0.25, END_MS, baseline=0))
-    return np.array(times, float)
+    return np.array(times, float), np.array(needed, float)
 
 
 def mouse_job(session):
     """Return the rows of the table of one mouse and its in-port traces."""
     e, z, counts, long, scale = load(session)
     rng = np.random.default_rng(int(session[3:6]))
+    noise_rng = np.random.default_rng([int(session[3:6]), 1])
     later = (e.slot > 0).to_numpy()
     out, traces = [], {}
     for p, period in enumerate(PERIODS):
@@ -295,8 +332,8 @@ def mouse_job(session):
                 )
                 if view == "main" and period == "in-port":
                     traces[label] = y
-        # noise control, main view: the 280 ms group at the counts and the
-        # response-to-noise ratio of the 80 ms group
+        # noise control, main view: the 280 ms group at the response-to-noise
+        # ratio of the 80 ms group, if q is not limited to 1
         short = np.flatnonzero(
             later & (e.post == p).to_numpy() & (e.group == SHORT).to_numpy()
         )
@@ -308,21 +345,30 @@ def mouse_job(session):
             for r in out
             if r["period"] == period and r["view"] == "main"
         }
-        ratio = size[GROUPS[SHORT]] / size[GROUPS[LONG]]
-        q = (
-            float(min(ratio**2, 1.0))
-            if size[GROUPS[SHORT]] > 0 and size[GROUPS[LONG]] > 0
-            else 1.0
+        a, b = size[GROUPS[SHORT]], size[GROUPS[LONG]]
+        ratio = a / b if a > 0 and b > 0 else np.nan
+        times, needed = thinned(
+            e, z, counts, long, scale, short, long_rows, ratio, noise_rng
         )
-        times = thinned(e, z, counts, long, scale, short, long_rows, q, rng)
+        q = np.fmin(needed, 1)  # 1 without a ratio
         out.append(
-            dict(
-                mouse=session[:6], period=period, view="noise control", ifi=GROUPS[LONG],
-                **{"25% time (ms)": float(np.nanmedian(times)), "undefined": float(np.isnan(times).mean()), "q": q},
-            )
-        )  # fmt: skip
+            {
+                "mouse": session[:6],
+                "period": period,
+                "view": "noise control",
+                "ifi": GROUPS[LONG],
+                "25% time (ms)": float(np.nanmedian(times)),
+                "undefined": float(np.isnan(times).mean()),
+                "q": float(np.median(q)),
+                "q needed": float(np.median(needed)),
+                "reached": float(np.median(np.sqrt(q / needed))),
+                "limited": float((needed > 1).mean()),
+            }
+        )
     first = (e.slot == 0).to_numpy()
-    print(session, "pre-stimulus level", z[first, :40].mean().round(3))
+    print(
+        f"{session}: {len(scale)} units, pre-stimulus level {z[first, :40].mean():.3f}"
+    )
     return out, (session[:6], traces)
 
 
@@ -385,6 +431,12 @@ def summarize(df):
                     "ms | flashes / empty slots:",
                     ", ".join(f"{m} {n[m]}/{x[m]}" for m in n.index),
                 )
+                out = get(view, period, ifi, "split halves left out")
+                if out.any():
+                    print(
+                        "   split halves left out (no trace):",
+                        ", ".join(f"{m} {v:.0%}" for m, v in out.items()),
+                    )
                 for measure in MEASURES:
                     put((view, period, ifi, measure), get(view, period, ifi, measure))
             for measure in MEASURES[:3]:
@@ -432,12 +484,14 @@ def summarize(df):
             ("noise control", period, "≥280 thinned minus 80", "25% time (ms)"),
             n["25% time (ms)"] - short,
         )
-        print(
-            "   q:",
-            ", ".join(f"{k} {v:.2f}" for k, v in n.q.items()),
-            "| undefined draws:",
-            ", ".join(f"{k} {v:.0%}" for k, v in n.undefined.items()),
-        )
+        for m, r in n.iterrows():
+            why = (
+                "NO MATCH: a size is not above 0"
+                if np.isnan(r["q needed"])
+                else f"needed {r['q needed']:.2f}, {r.reached:.0%} of the ratio reached"
+                + f" | MATCH NOT REACHED in {r.limited:.0%} of draws" * (r.limited > 0)
+            )
+            print(f"   {m}: undefined draws {r.undefined:.0%}, q {r.q:.2f}, {why}")
     return report
 
 
@@ -446,14 +500,17 @@ def plot(df, traces, report):
     color = {p: c for p, (c, _) in PERIODS.items()}
     x_of = {"80": 80, "120": 120, "160": 160, "200-240": 220, "≥280": 300}
     with plt.rc_context(FIGURE_STYLE):
-        fig, axes = plt.subplots(1, 3, figsize=(10, 3.1), gridspec_kw=dict(wspace=0.45))
+        fig, axes = plt.subplots(
+            1, 3, figsize=(11.5, 3.3), gridspec_kw=dict(wspace=0.45)
+        )
         a, b, c = axes
         for ifi in x_of:
-            y = np.nanmean([traces[m][ifi] for m in mice], 0)
+            y = gaussian_filter1d([traces[m][ifi] for m in mice], 2)
+            mean, sem = y.mean(0), y.std(0, ddof=1) / np.sqrt(len(mice))
             k = GROUPS_KEY[ifi]
-            a.plot(
-                MS, gaussian_filter1d(y, 2), color=shade(color["in-port"], k), lw=1.2
-            )
+            tint = shade(color["in-port"], k)
+            a.fill_between(MS, mean - sem, mean + sem, color=tint, alpha=0.15, lw=0)
+            a.plot(MS, mean, color=tint, lw=1.2)
             a.text(
                 0.03,
                 0.97 - 0.08 * list(x_of).index(ifi),
@@ -461,8 +518,17 @@ def plot(df, traces, report):
                 color=shade(color["in-port"], k),
                 transform=a.transAxes,
                 va="top",
-                fontsize=7,
+                fontsize=6.5,
             )
+        a.text(
+            0.03,
+            0.97 - 0.08 * len(x_of),
+            f"{len(mice)} mice",
+            transform=a.transAxes,
+            va="top",
+            fontsize=7,
+            color="0.4",
+        )
         lo, hi = FIXED["in-port"]
         for t in (lo, hi):
             a.axvline(t, color=REFERENCE_COLOR, lw=0.6, ls=":")
@@ -511,16 +577,40 @@ def plot(df, traces, report):
                     mew=1.5,
                     lw=1.2,
                 )
+                if period == "post-exit":
+                    b.text(
+                        x,
+                        0.98,
+                        f"{s['mice']} mice" if ifi == "80" else s["mice"],
+                        color=color[period],
+                        transform=b.get_xaxis_transform(),
+                        ha="center",
+                        va="top",
+                        fontsize=7,
+                    )
+            slope = next(
+                v
+                for key, v in report.items()
+                if key[:2] == ("main", period) and key[2].startswith("slope")
+            )
             b.text(
-                0.02 + 0.5 * j,
-                1.0,
-                period,
+                0,
+                1.09 - 0.08 * j,
+                f"{period}: slope "
+                + f"{slope['mean']:+.1f} ± {slope['sem']:.1f}".replace("-", "−")
+                + f" ms per 100 ms ({slope['mice']} mice)",
                 color=color[period],
                 transform=b.transAxes,
                 va="bottom",
+                fontsize=6.5,
             )
         b.set_xticks(list(x_of.values()), list(x_of))
-        b.set(xlabel="last IFI (ms)", ylabel="25% time, flash minus\nempty slot (ms)")
+        b.set(
+            xlim=(48, 325),
+            ylim=(0, 72),
+            xlabel="last IFI (ms)",
+            ylabel="25% time, flash minus\nempty slot (ms)",
+        )
         for period in PERIODS:
             sub = main[main.period == period].set_index(["ifi", "mouse"])
             fx = (
@@ -556,15 +646,6 @@ def plot(df, traces, report):
         c.plot(lim, lim, color=REFERENCE_COLOR, ls="--", lw=0.7)
         c.axhline(0, color=REFERENCE_COLOR, lw=0.6)
         c.axvline(0, color=REFERENCE_COLOR, lw=0.6)
-        for j, period in enumerate(PERIODS):
-            c.text(
-                0.03,
-                0.95 - 0.08 * j,
-                period,
-                color=color[period],
-                transform=c.transAxes,
-                va="top",
-            )
         c.set(
             xlabel="growth at the own peak,\n≥280 minus 80 ms (÷ mean rate)",
             ylabel="growth in the fixed window,\n≥280 minus 80 ms (÷ mean rate)",
@@ -583,6 +664,7 @@ def demo():
     assert np.allclose(
         added(z, w, flash), (2 / 3 * 3 + 0.5 * 5) / (7 / 6) - (2 / 3 + 1) / (7 / 6)
     )
+    assert np.isclose(noise_factor(np.ones(5), np.array([1, 1, 0, 0, 0], bool)), 5 / 6)
     half = weights(cell, flash, np.array([1.0, 0, 1, 1, 0, 1]))
     assert np.isfinite(half).all() and half[1] == 0, half
     assert list(group_of(np.array([1, 2, 4, 5, 6, 7, 12]))) == [1, 2, 4, 5, 5, 7, 7]
