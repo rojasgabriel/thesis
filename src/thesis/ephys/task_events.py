@@ -26,7 +26,7 @@ validating source data and stored classifications. In particular, cached
 build_trial_table/build_replay_table files predate corrected pulse mapping;
 fetch_unit_table files can retain spike times from old StreamSync mappings. Regenerate
 analysis outputs after this validation: double_peaks, flash_weight_check,
-stim_responses_by_locomotion, glm/peaks, leak_test, flash_movement, and flash_by_gap.
+stim_responses_by_locomotion, glm/peaks, leak_test, and flash_by_gap.
 The last also depends on raw_video_trust_classification.json. Saved results/glm
 JSON files and their _before_* backups are outside THESIS_CACHE_DIR; a fresh
 cache does not refresh them. Preserve historical evidence and regenerate current

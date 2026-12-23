@@ -102,6 +102,36 @@ def excited_units(
     return excited & set(stable)
 
 
+def split_half_peak(
+    flashes: np.ndarray,
+    trial: np.ndarray,
+    centers: np.ndarray,
+    latency_from: np.ndarray | None = None,
+    splits: int = 50,
+) -> float:
+    """Return the `window_peak` of one unit without the bias of a noisy peak.
+
+    The largest bin of a few flashes of one unit is often noise, so a peak found
+    and measured on the same trials is too large. Here the peak is found in the
+    mean of one half of the trials and measured in the other half (both ways,
+    mean of `splits` random splits; the same splits for every unit of a
+    session). `flashes` and `latency_from` are (flash, time), `trial` is the
+    trial of each flash. With few flashes the found peak can miss the real one,
+    which makes the value too small. NaN when all flashes come from one trial
+    (no split is possible); callers leave such units out.
+    """
+    names, ids = np.unique(trial, return_inverse=True)
+    if len(names) < 2:
+        return np.nan
+    order = np.random.default_rng(0).random((splits, len(names))).argsort(1).argsort(1)
+    half = (order < len(names) // 2)[:, ids]
+    weight = np.concatenate([half, ~half]).astype(float)
+    weight /= weight.sum(1, keepdims=True)
+    source = weight @ (flashes if latency_from is None else latency_from)
+    other = np.roll(source, splits, 0)
+    return float(window_peak(weight @ flashes, centers, other).mean())
+
+
 def window_peak(
     trace: np.ndarray,
     centers: np.ndarray,
