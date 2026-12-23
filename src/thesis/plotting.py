@@ -37,6 +37,15 @@ FIXATION_COLORS = {
     "no fixation effect": "0.6",
     "fixation-excited": "#B8860B",
 }
+# Brain regions along a probe (`electra`), by Cosmos acronym.
+REGION_COLORS = {
+    "Isocortex": "#8A6A2F",
+    "HPF": "#7F8F2E",
+    "TH": "#6B5B95",
+    "root": "0.75",
+    "void": "#9CC5D3",
+    "other": "0.25",
+}
 # A mouse is never a color: it is a marker shape and a black label.
 MOUSE_MARKERS = {"GRB006": "o", "GRB064": "^", "GRB061": "v", "GRB068": "s"}
 _OTHER_MARKERS = "sDv"
