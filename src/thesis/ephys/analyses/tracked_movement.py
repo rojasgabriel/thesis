@@ -64,7 +64,8 @@ a. Each term is the difference of two independent half-trial estimates (odd and
    half) − in-port in a later session (other half). True root-mean-square change
    over units = sqrt(mean(term²) − mean(noise²)), with the noise of the same
    sessions and periods; for drift also the noise of the two pre-stimulus
-   rates. Each mouse has its own line; intervals resample tracks.
+   rates. Each mouse has its own line (GRB061 drawn 1 day to the right of its
+   value, so that the points do not overlap); intervals resample tracks.
 b. Mean flash response in-port, after a left turn and after a right turn (units
    with 20 or more paired trials of each side). In both mice the probe is in
    left V1 (aimed at the upper field and the binocular zone by coordinates only;
