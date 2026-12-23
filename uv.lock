@@ -1564,7 +1564,7 @@ wheels = [
 
 [[package]]
 name = "labdata"
-version = "0.1.28"
+version = "0.1.30"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -1576,9 +1576,9 @@ dependencies = [
     { name = "safe-exit" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bd/9f/e9d90373e27fd626c58d53dcb28b92f285371a9df382d9e56cd435bb1373/labdata-0.1.28.tar.gz", hash = "sha256:cbbf9b3cd745b3c6e0758c159ea0aa0c59de3ce708626f717c6905f9a1752856", size = 592068, upload-time = "2026-12-01T18:56:54.908Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/0f/e7da42ada6b3283d4f15cf7eed797112b5052592736a5e38dbc74b333aab/labdata-0.1.30.tar.gz", hash = "sha256:05bc56e156a0aa23ad7e741bed8d012c483f12fac424ebc74c1899daf221f416", size = 616747, upload-time = "2026-12-13T16:35:08.343Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/90/1b/a29020fdbf788ff8b02cb90d526fe3fa0f4903b1f397aa3fb36e1e3373c2/labdata-0.1.28-py3-none-any.whl", hash = "sha256:b8c4d8cc79981feaff4d32f70b4723bcdd41ca91417c41bacf32e86fdb77894b", size = 627737, upload-time = "2026-12-01T18:56:53.664Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/c9/845d3ddfaf7c2661d1f89a1cf15c06b56eb24c59373a5078abaea2513b9e/labdata-0.1.30-py3-none-any.whl", hash = "sha256:62f6e68c44338f25fe0f7e2e7124e9dcad5c23c1664d56832b18c1511e10ed9c", size = 652751, upload-time = "2026-12-13T16:35:07.04Z" },
 ]
 
 [[package]]
@@ -3224,7 +3224,7 @@ requires-dist = [
     { name = "h5py" },
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "ipympl", specifier = ">=0.10.0" },
-    { name = "labdata", specifier = ">=0.1.28" },
+    { name = "labdata", specifier = ">=0.1.30" },
     { name = "matlab-dpca", git = "https://github.com/rojasgabriel/matlab_dpca_in_python?rev=8055ce10ff8d185bd7beb1d4563a4e2ecd3e92a8" },
     { name = "matplotlib", specifier = ">=3.10.0" },
     { name = "numpy", specifier = ">=2.4.6" },
