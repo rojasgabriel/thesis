@@ -38,7 +38,7 @@ placed at each flash.
   (`peaks.load_suppressed_units`).
 - Measure: firing rate ÷ the mean firing rate of the unit over its scored
   bins, in 10-ms bins. Pre-flash firing rate = the mean from -40 to 0 ms.
-  Peak = `peaks.window_peak` (mean within ±20 ms of the largest bin from 30
+  Peak = `peaks.window_peak` (mean within ±10 ms of the largest bin from 0
   to 120 ms), in the window of the observed peak for every source. Response =
   peak minus the pre-flash firing rate of the same flashes. No baseline is
   subtracted from the drawn traces, so the pre-flash shift stays visible.
