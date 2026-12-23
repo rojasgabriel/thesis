@@ -489,9 +489,20 @@ def summary(x: np.ndarray) -> dict:
 def verdict(eight: np.ndarray, fifteen: np.ndarray) -> str:
     """Apply the rule of the module docstring to the errors of the mice."""
     a, b = np.abs(eight), np.abs(fifteen)
-    halved = b.mean() <= 0.5 * a.mean() + 1e-9
-    smaller = int((b < a - 1e-9).sum()) >= 3
+    halved = int(b.mean() <= 0.5 * a.mean() + 1e-9)
+    smaller = int((b < a - 1e-9).sum() >= 3)
     return ("not explained", "partly explained", "explained")[halved + smaller]
+
+
+def self_check() -> None:
+    """Check the decision rule and the peak time on known values."""
+    errors = np.array([30.0, 10, -10, 10])
+    assert verdict(errors, errors / -2) == "explained"
+    assert verdict(errors, errors) == "not explained"
+    assert verdict(errors, np.array([0.0, 10, 10, 10])) == "partly explained"
+    assert verdict(errors, errors * 0.9) == "partly explained"
+    trace = np.exp(-0.5 * ((LAGS_MS + 0.5 - 33) / 4) ** 2)
+    assert peak_time(trace, 10) == 35 and peak_time(trace, 5) == 32.5
 
 
 def compare(observed: np.ndarray, models: dict[str, np.ndarray]) -> dict:
@@ -541,6 +552,7 @@ def load_mice(output: Path, name: str):
 
 def report(output: Path) -> None:
     """Print and save the measures, and draw the figure."""
+    self_check()
     subjects = [s.split("_")[0] for s in SESSIONS]
     runs = {}
     for name in ("gap_8", "gap_15", "no_gap_8", "no_gap_15", "log_16"):
@@ -573,7 +585,15 @@ def report(output: Path) -> None:
             )
             line = f"{form}: {period}, {key}: {verdict(a, b)}"
             result.setdefault("verdicts", []).append(line)
-            print(line, "| size", np.abs(a).mean(), "->", np.abs(b).mean())
+            print(line)
+            for what, x, y in (("size", np.abs(a), np.abs(b)), ("signed", a, b)):
+                change = summary(y - x)
+                print(
+                    f"  {what}: {x.mean():.3f} -> {y.mean():.3f}, change {text(change)}"
+                )
+                result.setdefault("changes", {})[f"{form}, {period}, {key}, {what}"] = (
+                    change
+                )
         for score in ("bits", "d2"):
             groups = []
             for (_, a), (_, b) in zip(runs[f"{form}_8"], runs[f"{form}_15"]):
@@ -601,10 +621,10 @@ def report(output: Path) -> None:
         simulation = {n: x for n, (x, _) in loaded.items()}
         if 8 not in simulation:
             continue
-        print(f"\n{kind.upper()}: first the mean trace, then units (4 of 24 shown)")
+        print(f"\n{kind.upper()}: first the mean trace, then units (4 shown)")
         for n, (_, f) in loaded.items():
             print(f"{n} bumps: median penalty {np.median(f['alpha']):.1g}, "
-                  f"D² {np.median(f['d2']):.4f}")  # fmt: skip
+                  f"D² {np.median(f['d2']):.4f}, {len(f['unit'])} units with traces")  # fmt: skip
         seen = simulation[8][..., 0]
         for x in simulation.values():  # the same simulated spikes
             np.testing.assert_array_equal(x[..., 0], seen)
@@ -689,12 +709,23 @@ def draw(output: Path, subjects, mice: dict, simulation: dict, result: dict) -> 
             for axis, letter in zip(row, ("abc", "def")[j], strict=True):
                 axis.text(-0.2, 1.06, letter, transform=axis.transAxes, weight="bold",
                           fontsize=17)  # fmt: skip
-        for i, (name, color) in enumerate(
-            (("observed", OBSERVED_COLOR), ("model, 8 bumps (dashed)", MODEL_COLOR),
-             ("model, 15 bumps (solid)", MODEL_COLOR))
-        ):  # fmt: skip
-            grid[1, 0].text(0.45, 0.96 - 0.085 * i, name, color=color, va="top",
-                            transform=grid[1, 0].transAxes)  # fmt: skip
+        labels = (
+            ("observed", OBSERVED_COLOR, dict(lw=2.4)),
+            ("model, 8 bumps", MODEL_COLOR, looks[8]),
+            ("model, 15 bumps", MODEL_COLOR, looks[15]),
+        )
+        a, d = grid[0, 0], grid[1, 0]
+        for axis, room in ((a, 1.35), (d, 1.1)):  # room for the labels over the data
+            low, high = axis.get_ylim()
+            axis.set_ylim(low, low + room * (high - low))
+        for i, (name, color, look) in enumerate(labels):
+            y = 0.96 - 0.075 * i
+            a.plot([0.53, 0.6], [y, y], color=color, transform=a.transAxes, **look)
+            a.text(0.62, y, name, color=color, va="center", transform=a.transAxes)
+        a.text(50, 0.06, "peak times", color="0.4", va="center",
+               transform=a.get_xaxis_transform())  # fmt: skip
+        d.text(22, 0.98, "10 to 20 ms", color="0.4", va="top",
+               transform=d.get_xaxis_transform())  # fmt: skip
         for end in ("svg", "png"):
             fig.savefig(output / f"flash_bump_spacing.{end}", dpi=150)
         plt.close(fig)
