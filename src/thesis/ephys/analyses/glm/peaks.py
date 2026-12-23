@@ -108,6 +108,7 @@ def split_half_peak(
     centers: np.ndarray,
     latency_from: np.ndarray | None = None,
     splits: int = 50,
+    flash_weight: np.ndarray | float = 1.0,
 ) -> float:
     """Return the `window_peak` of one unit without the bias of a noisy peak.
 
@@ -117,15 +118,17 @@ def split_half_peak(
     mean of `splits` random splits; the same splits for every unit of a
     session). `flashes` and `latency_from` are (flash, time), `trial` is the
     trial of each flash. With few flashes the found peak can miss the real one,
-    which makes the value too small. NaN when all flashes come from one trial
-    (no split is possible); callers leave such units out.
+    which makes the value too small. `flash_weight` (one for each flash) gives a
+    weighted mean of the flashes, for groups that are matched. NaN when all
+    flashes come from one trial (no split is possible); callers leave such units
+    out.
     """
     names, ids = np.unique(trial, return_inverse=True)
     if len(names) < 2:
         return np.nan
     order = np.random.default_rng(0).random((splits, len(names))).argsort(1).argsort(1)
     half = (order < len(names) // 2)[:, ids]
-    weight = np.concatenate([half, ~half]).astype(float)
+    weight = np.concatenate([half, ~half]) * np.asarray(flash_weight, dtype=float)
     weight /= weight.sum(1, keepdims=True)
     source = weight @ (flashes if latency_from is None else latency_from)
     other = np.roll(source, splits, 0)
