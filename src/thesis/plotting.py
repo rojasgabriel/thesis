@@ -142,6 +142,21 @@ def hierarchical_interval(groups, seed: int = 0) -> dict:
     }
 
 
+def crossed_factor(trials, units, both):
+    """Return the factor that corrects the width of a trials-and-units bootstrap.
+
+    Resampling trials and units together counts the noise of each unit in each
+    trial 3 times (Owen 2007, "The pigeonhole bootstrap", Ann. Appl. Stat. 1,
+    386-411, corollary 1). With the variance a from trials, b from units and c from
+    unit x trial: trials only = a + c, units only = b + c, both = a + b + 3c, and the
+    true variance = a + b + c. The arguments are the widths (or SDs) of the three
+    bootstraps. Exact for a mean, approximate for other measures.
+    """
+    one = trials**2 + units**2
+    cell = np.clip(both**2 - one, 0, np.minimum(trials, units) ** 2)
+    return np.minimum(np.sqrt((one - cell) / both**2), 1)
+
+
 def density_contours(
     axis, points, color, x_grid, y_grid, shares=(0.9, 0.5), zorder=3
 ) -> None:
