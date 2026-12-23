@@ -57,9 +57,10 @@ hypothesis.
   fewer events. The response-to-noise ratio of the 80 ms group thus needs
   q = (size 80 ms ÷ size 280 ms)^2 x V of the draw ÷ V of the 80 ms group
   (sizes at the own peak; the same baseline rate in both groups; the noise of
-  the evoked spikes is left out). q cannot be above 1: then the 280 ms group is
-  noisier than the 80 ms group without thinning, the match is not reached, and
-  the value of that mouse is no control for noise. If a size is not above 0
+  the evoked spikes is left out). q cannot be above 1: then the
+  response-to-noise ratio of the 280 ms group is already below that of the 80 ms
+  group, the match is not reached, and the value of that mouse is no control for
+  noise. If a size is not above 0
   there is no ratio to match and no thinning. Both cases are printed for each
   mouse, with the median 25% time of the draws, the share of draws with no
   defined time, and the reached part of the ratio, sqrt(q ÷ q needed).
@@ -76,7 +77,7 @@ hypothesis.
   adaptation to the last flash as the full explanation of the earlier post-exit
   response, but only if its interval leaves out 0. The post-exit time is not
   defined in each mouse at each IFI, so the post-exit means at different IFIs
-  come from different sets of mice: they show no trend over IFI.
+  come from different sets of mice, and no trend over IFI can be read from them.
 
 Sampling unit: the mouse. Mean of the mice ± SEM, the value of each mouse, and
 the 95% t interval over the mice (df = mice - 1). A mouse with no defined value
