@@ -21,7 +21,9 @@ printed check in the report. Pairs:
   less than `NEIGHBOR_UM` apart (UnitMatch centroids, before drift
   correction): the closest units that are not the same unit;
 - other unit: the later session has another unit of the same session in place
-  of the same unit (shuffled in each pair of sessions, `N_BOOT` times).
+  of the same unit, never the unit itself (`other_unit`, `N_BOOT` random draws
+  in each pair of sessions). A pair of sessions with one unit has no such value;
+  the report gives the number of these pairs.
 
 Events and trials: first flash = the first flash of each saved task trial
 (`task_events.fetch_task_stimulus_pulses`). Post-exit change: completed trials
@@ -463,6 +465,24 @@ def rho(x, y) -> float:
     return float(spearmanr(x, y, nan_policy="omit").statistic)
 
 
+def other_unit(pairs: pd.DataFrame, rng) -> pd.Series:
+    """The later change of a random other unit of the same pair of sessions.
+
+    The units of a pair of sessions form one random circle and each takes the
+    value of the unit before it, so no unit keeps its own value. NaN for a pair
+    of sessions with one unit.
+    """
+
+    def draw(v: pd.Series) -> np.ndarray:
+        out = np.full(len(v), np.nan)
+        if len(v) > 1:
+            order = rng.permutation(len(v))
+            out[order] = v.to_numpy()[np.roll(order, 1)]
+        return out
+
+    return pairs.groupby("step")["later"].transform(draw)
+
+
 def next_session(sessions: pd.DataFrame, rng) -> tuple[dict, pd.DataFrame]:
     """Correlation of the change in two consecutive sessions, same and other unit."""
     q = sessions.copy()
@@ -476,9 +496,7 @@ def next_session(sessions: pd.DataFrame, rng) -> tuple[dict, pd.DataFrame]:
     of = {m: (pairs["mouse"] == m).to_numpy() for m in mice}
     other = {m: [] for m in (*mice, "pooled")}
     for _ in range(N_BOOT):
-        pairs["other"] = pairs.groupby("step")["later"].transform(
-            lambda v: rng.permutation(v.to_numpy())
-        )
+        pairs["other"] = other_unit(pairs, rng)
         other["pooled"].append(rho(pairs["change"], pairs["other"]))
         for m in mice:
             other[m].append(rho(pairs["change"][of[m]], pairs["other"][of[m]]))
@@ -487,6 +505,7 @@ def next_session(sessions: pd.DataFrame, rng) -> tuple[dict, pd.DataFrame]:
         for m in mice
     }
     pooled = spearman_ci(*(pairs[c] for c in ("change", "later", "key")), rng)
+    alone = pairs.groupby("step")["later"].transform("size") == 1
     halves_ = {
         m: {
             "same session": rho(*q.loc[q["mouse"] == m, ["odd", "even"]].T.values),
@@ -513,6 +532,10 @@ def next_session(sessions: pd.DataFrame, rng) -> tuple[dict, pd.DataFrame]:
         },
         "half_the_trials": halves_,
         "pairs": {m: int(of[m].sum()) for m in mice},
+        "pairs_of_sessions": {m: int(pairs.loc[of[m], "step"].nunique()) for m in mice},
+        "pairs_of_sessions_with_one_unit": {
+            m: int((alone & of[m]).sum()) for m in mice
+        },
         "units": {m: int(pairs.loc[of[m], "track"].nunique()) for m in mice},
     }
     return report, pairs
@@ -862,9 +885,7 @@ def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
             1, 3, figsize=(14, 4.6), width_ratios=(1, 1, 1.25), layout="constrained"
         )
         fig.get_layout_engine().set(wspace=0.08)
-        other = pairs.groupby("step")["later"].transform(
-            lambda v: rng.permutation(v.to_numpy())
-        )
+        other = other_unit(pairs, rng)
         lim = float(np.percentile(np.abs(pairs[["change", "later"]]), 98))
         past = int((pairs[["change", "later"]].abs() > lim).any(axis=1).sum())
         for ax, later, color, name in (
