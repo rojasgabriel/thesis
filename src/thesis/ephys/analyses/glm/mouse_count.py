@@ -6,8 +6,9 @@ interval less than `ENOUGH` (10%) narrower?
 
 Measure, units, baseline, alignment and exclusions: those of
 `in_port_vs_exit` (observed values only). For each unit and each IFI group,
-the post-exit minus the in-port flash response (window peak of each condition
-minus the -40 to 0 ms baseline of the in-port flashes of the same IFI group;
+the post-exit minus the in-port flash response (the mean in the shared window
+of each period, `peaks.shared_window`: 15 to 35 ms post-exit, 25 to 45 ms
+in-port; one baseline for both periods, so it cancels in the difference;
 firing rate ÷ unit mean rate); units with a mean firing rate of
 `in_port_vs_exit.MIN_RATE_HZ` or more and a value in both periods. The pairing
 is by unit. The units of all mice are pooled. Sampling unit: the mouse, then
@@ -26,7 +27,7 @@ replacement, then units; median of all units and its 95% interval).
 
 Limits of (b): the resampled sets of few mice often hold the same mouse
 twice, so their spread between mice is too small and their interval too
-narrow (n = 4: median 0.44 against 0.52 today, IFI 40 ms); this fades as n
+narrow (n = 4: median 0.39 against 0.44 today, IFI 40 ms); this fades as n
 grows and hides most of the narrowing, so the resampled curve understates
 it. The new mice can only be copies of today's 4 mice, so the
 between-mouse spread is that of 4 mice, which 4 mice estimate poorly. A fifth
@@ -54,6 +55,7 @@ import matplotlib.pyplot as plt
 
 from thesis.ephys.analyses.glm.checks import OUT
 from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ, PANELS, response
+from thesis.ephys.analyses.glm.peaks import window_label
 from thesis.plotting import (
     FIGURE_STYLE,
     OBSERVED_COLOR,
@@ -180,7 +182,11 @@ def plot(stats: dict, mice: list[str], model: str) -> None:
             + ", ".join(f"{m} {n}" for m, n in units.items())
             + " units; hierarchical median, 95% interval"
         )
-        left.set_ylabel("post-exit − in-port flash response\n(firing rate ÷ mean)")
+        left.set_ylabel(
+            f"post-exit ({window_label('post-exit')}) − "
+            f"in-port ({window_label('in-port')})\n"
+            "flash response (firing rate ÷ mean)"
+        )
         left.set_ylim(bottom=min(0, left.get_ylim()[0]) - 0.05)
         left.legend(
             frameon=False, ncol=len(series), loc="upper center",

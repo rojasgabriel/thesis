@@ -7,8 +7,9 @@ many mice give a test with enough power?
 
 Measure, units, baseline, alignment and exclusions: those of `mouse_count`
 (`in_port_vs_exit`, observed values only). For each unit and each IFI group,
-the post-exit minus the in-port flash response (window peak of each condition
-minus the -40 to 0 ms baseline of the in-port flashes of the same IFI group;
+the post-exit minus the in-port flash response (the mean in the shared window
+of each period, `peaks.shared_window`: 15 to 35 ms post-exit, 25 to 45 ms
+in-port; one baseline for both periods, so it cancels in the difference;
 firing rate ÷ unit mean firing rate); units with a mean firing rate of
 `in_port_vs_exit.MIN_RATE_HZ` or more and a value in both periods. The pairing
 is by unit.
@@ -77,6 +78,7 @@ from scipy import optimize, stats
 from thesis.ephys.analyses.glm.checks import OUT
 from thesis.ephys.analyses.glm.in_port_vs_exit import MIN_RATE_HZ, PANELS, response
 from thesis.ephys.analyses.glm.mouse_count import differences
+from thesis.ephys.analyses.glm.peaks import window_label
 from thesis.plotting import (
     FIGURE_STYLE,
     OBSERVED_COLOR,
@@ -314,7 +316,11 @@ def plot_row(report: dict, axes, panels: list[str], colors: list[str]) -> None:
         fontsize=6.5, style="italic",
     )  # fmt: skip
     a.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
-    a.set_ylabel("post-exit − in-port flash response\n(firing rate ÷ mean)")
+    a.set_ylabel(
+        f"post-exit ({window_label('post-exit')})\n"
+        f"− in-port ({window_label('in-port')})\n"
+        "flash response (÷ mean)"
+    )
 
     for color, panel in zip(colors, panels, strict=True):
         result = report["panels"][panel]
