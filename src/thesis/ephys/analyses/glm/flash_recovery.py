@@ -1,9 +1,12 @@
 """Estimate how fast V1 flash responses recover from adaptation.
 
 Question: the response to a flash depends on the gap from the flash before.
-How long does it take to recover, and at what level does it end? The time
-constant of the recovery term of the GLM (`dmat.FLASH_RECOVERY_TAU_S`) is
-chosen by prediction (`tau_grid.py`), not from this fit.
+How long does it take to recover, and at what level does it end? This is a
+check with the pooled flash-excited units, not a main result: the main results
+use all units, with no split by response sign, and the mouse as the sampling
+unit. The time constant of the recovery term of the GLM
+(`dmat.FLASH_RECOVERY_TAU_S`) is chosen by prediction (`tau_grid.py`), not from
+this fit.
 
 Comparison: no model. In-port flashes only (from the first flash to the
 center exit), so the task period does not change with the gap.

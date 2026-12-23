@@ -25,8 +25,9 @@ measured in the same window.
   StimulusResponse classes (`peaks.load_excited_units`,
   `peaks.load_suppressed_units`) are not clean groups in this plot. The class
   does not set the measure (Anne, 2026-12-10: no split by class); the JSON
-  still gives each class. The units of all mice are pooled; the units of each
-  mouse are in the JSON.
+  still gives each class.
+- Sampling unit: the mouse. The units are averaged within each mouse, then
+  the mean of the mouse means ± SEM between mice.
 - Measure: rate ÷ the mean rate of the unit (`checks`), 10-ms bins. The
   response is the mean of the trace of the unit in one window for each period
   (`peaks.shared_window`: 25 to 45 ms in-port, 15 to 35 ms post-exit; ±10 ms
@@ -43,14 +44,17 @@ measured in the same window.
   window, minus the pre-stimulus level of the model. JSON check "40 ms before
   each flash": with the mean from -40 to 0 ms of the same flashes as the
   baseline.
-- Summary: the points only (no mean marker); the JSON gives, for all units
-  and for each class, for the observed and the model values, the hierarchical
-  median (mice, then units) of the paired difference (after exit minus in
-  port) with its bootstrap 95% interval and p. Each observed panel gives the
-  mean paired difference of all units (Δ) and a one-sided paired t-test over
-  units (Anne, 2026-12-10: is the difference above 0), p with the Holm
-  correction over the IFI panels. The t-test counts the units of one mouse as
-  independent; the hierarchical interval of the JSON does not.
+- Summary: the points only (no mean marker). Under each observed panel: the
+  paired difference (post-exit minus in-port, Δ), mean of the mouse means ±
+  SEM between mice, with its 95% t interval (df = mice - 1) and the two-sided
+  p with the Holm correction over the IFI panels. The interval has no such
+  correction. The JSON gives this for the observed and the model values, for
+  all units and for each class, with the value of each mouse.
+- JSON "check, pooled units" (the main result until 2026-12-23): the mean over
+  the units of all mice, a one-sided paired t-test over units (Anne,
+  2026-12-10; Holm p) and the hierarchical median (mice, then units) with its
+  bootstrap 95% interval. The t-test counts the units of one mouse as
+  independent, so its p is too small.
 - A unit needs `MIN_FLASHES` flashes in the gap group in both periods; if not,
   it is not in that panel. The units and mice are given once, under the class
   labels, if all panels have the same; if not, each panel gives its own.
@@ -59,13 +63,12 @@ measured in the same window.
   (the JSON gives their number).
 
 - Second figure (in_port_vs_exit_psth): the flash-aligned traces behind the
-  points, for the same units and the same IFI groups: mean ± SEM over units of
-  the in-port and the post-exit trace on the same axes (the period colors),
-  observed (top) and model prediction (bottom).
+  points, for the same units and the same IFI groups: mean of the mouse means ±
+  SEM between mice of the in-port and the post-exit trace on the same axes (the
+  period colors), observed (top) and model prediction (bottom).
   The baseline of the scatter is taken off both traces of each unit (its
   pre-stimulus level), so the higher rate before a flash after the exit stays
-  visible. A unit is in a panel if it
-  has a point in that scatter panel.
+  visible. A unit is in a panel if it has a point in that scatter panel.
 
 Writes results/glm/models/<model>/in_port_vs_exit.json and
 figures/glm/models/<model>/in_port_vs_exit.svg and in_port_vs_exit_psth.svg;
@@ -100,6 +103,7 @@ from thesis.ephys.analyses.glm.checks import (
     OUT,
 )
 from thesis.ephys.analyses.glm.flash_recovery import BASELINE
+from thesis.ephys.analyses.glm.flash_speed import summary
 from thesis.ephys.analyses.glm.peaks import shared_window
 from thesis.plotting import (
     FIGURE_STYLE,
@@ -129,6 +133,7 @@ def unit_class(unit) -> str:
     return "flash-suppressed" if unit["suppressed"] else "neither"
 
 
+DIFFERENCE, POOLED = "post-exit minus in-port", "check, pooled units"
 SOURCES = ("observed", "model")  # index in the traces of `checks`
 
 
@@ -145,6 +150,30 @@ def response(unit, key, source: int = 0, reference="first flash") -> float:
     value = shared_window(unit["trace", key][source], CENTERS_MS, period)
     baseline = unit["trace", reference][source]
     return float(value - baseline[BASELINE].mean())
+
+
+def across_mice(groups, mice) -> dict:
+    """Return the mean of the mouse means, its SEM and 95% t interval (`summary`).
+
+    `groups` holds the unit values of each mouse of `mice`. A mouse with no
+    finite value is left out; one mouse alone has no SEM and no interval.
+    """
+    means = {
+        m: float(np.nanmean(g))
+        for m, g in zip(mice, groups, strict=True)
+        if np.isfinite(g).any()
+    }
+    out = {"n_mice": len(means), "each mouse": means}
+    if len(means) < 2:
+        return out
+    result = summary(list(means.values()))
+    return {
+        "mean": float(result["mean"]),
+        "sem": float(result["sem"]),
+        "interval_95": [float(v) for v in result["ci"]],
+        "p_two_sided": float(result["p"]),
+        **out,
+    }
 
 
 def main() -> None:
@@ -188,7 +217,7 @@ def main() -> None:
         low, high = np.percentile(finite[np.isfinite(finite)], HZ_PERCENTILES)
         limits = (float(np.floor(low)), float(np.ceil(high)))
 
-    def summary(groups) -> dict:
+    def statistics(groups) -> dict:
         both = [g[np.isfinite(g).all(1)] for g in groups]
         out = {
             "units": dict(zip(mice, (len(g) for g in both), strict=True)),
@@ -198,21 +227,27 @@ def main() -> None:
         if sum(len(g) for g in both) < 2:
             return out
         stack = np.concatenate(both)
-        difference = hierarchical_interval([g[:, 1] - g[:, 0] for g in both if len(g)])
         paired = stack[:, 1] - stack[:, 0]
         test = ttest_1samp(paired, 0, alternative="greater")
         return {
             **out,
-            "mean_in_port": float(stack[:, 0].mean()),
-            "mean_after_exit": float(stack[:, 1].mean()),
-            "after_exit_minus_in_port": difference,
-            "mean_difference": float(paired.mean()),
-            "paired_t_test": {
-                "t": float(test.statistic),
-                "df": int(test.df),
-                "p_one_sided": float(test.pvalue),
+            "in-port": across_mice([g[:, 0] for g in both], mice),
+            "post-exit": across_mice([g[:, 1] for g in both], mice),
+            DIFFERENCE: across_mice([g[:, 1] - g[:, 0] for g in both], mice),
+            POOLED: {
+                "mean_in_port": float(stack[:, 0].mean()),
+                "mean_after_exit": float(stack[:, 1].mean()),
+                "mean_difference": float(paired.mean()),
+                "paired_t_test": {
+                    "t": float(test.statistic),
+                    "df": int(test.df),
+                    "p_one_sided": float(test.pvalue),
+                },
+                "hierarchical_median_difference": hierarchical_interval(
+                    [g[:, 1] - g[:, 0] for g in both if len(g)]
+                ),
+                "fraction_after_exit_larger": float(np.mean(stack[:, 1] > stack[:, 0])),
             },
-            "fraction_after_exit_larger": float(np.mean(stack[:, 1] > stack[:, 0])),
             "outside_display_limits": int(
                 np.sum((stack < limits[0]) | (stack > limits[1]))
             ),
@@ -235,7 +270,7 @@ def main() -> None:
         **{
             panel: {
                 **{
-                    source: {c: summary(g) for c, g in values[source, panel].items()}
+                    source: {c: statistics(g) for c, g in values[source, panel].items()}
                     for source in SOURCES
                 },
             }
@@ -243,27 +278,39 @@ def main() -> None:
         },
     }
     for panel, keys in PANELS.items():  # observed, all units
-        check = np.array(
-            [
-                [response(u, k, 0, k) * (u["mean_rate_hz"] if hz else 1) for k in keys]
-                for d in data
-                for u in d["units"]
-                if u["mean_rate_hz"] >= MIN_RATE_HZ
-            ]
-        )
-        low, high = check[np.isfinite(check).all(1)].mean(0)
+        check = [
+            np.array(
+                [
+                    [
+                        response(u, k, 0, k) * (u["mean_rate_hz"] if hz else 1)
+                        for k in keys
+                    ]
+                    for u in d["units"]
+                    if u["mean_rate_hz"] >= MIN_RATE_HZ
+                ]
+            )
+            for d in data
+        ]
+        check = [g[np.isfinite(g).all(1)] for g in check]
         stats[panel]["check, 40 ms before each flash"] = {
-            "mean_in_port": float(low),
-            "mean_after_exit": float(high),
-            "mean_difference": float(high - low),
+            "in-port": across_mice([g[:, 0] for g in check], mice),
+            "post-exit": across_mice([g[:, 1] for g in check], mice),
+            DIFFERENCE: across_mice([g[:, 1] - g[:, 0] for g in check], mice),
+            POOLED: {
+                "mean_difference": float(np.diff(np.concatenate(check).mean(0))[0])
+            },
         }
     for source in SOURCES:  # Holm over the IFI panels, all units
-        tests = [stats[p][source]["all units"]["paired_t_test"] for p in PANELS]
-        p = np.array([t["p_one_sided"] for t in tests])
-        order = np.argsort(p)
-        steps = p[order] * (len(p) - np.arange(len(p)))
-        for i, value in zip(order, np.maximum.accumulate(steps), strict=True):
-            tests[i]["p_holm"] = float(min(1, value))
+        results = [stats[p][source]["all units"] for p in PANELS]
+        for tests, key in (
+            ([r[DIFFERENCE] for r in results], "p_two_sided"),
+            ([r[POOLED]["paired_t_test"] for r in results], "p_one_sided"),
+        ):
+            p = np.array([t[key] for t in tests])
+            order = np.argsort(p)
+            steps = p[order] * (len(p) - np.arange(len(p)))
+            for i, value in zip(order, np.maximum.accumulate(steps), strict=True):
+                tests[i]["p_holm"] = float(min(1, value))
     out = OUT / model / f"{name}.json"
     out.write_text(json.dumps(stats, indent=2))
     print(out)
@@ -308,13 +355,12 @@ def main() -> None:
                 side.set_major_locator(MaxNLocator(5, integer=True))
             if row == 0:
                 axis.set_title(f"IFI {panel}", fontsize=10)
-                result = stats[panel][source]["all units"]
-                test = result["paired_t_test"]
-                mantissa, exponent = f"{test['p_holm']:.0e}".split("e")
+                result = stats[panel][source]["all units"][DIFFERENCE]
+                low, high = result["interval_95"]
                 axis.set_xlabel(  # under the panel: no points there
-                    f"Δ = {result['mean_difference']:+.2f}, "
-                    f"t({test['df']}) = {test['t']:.1f}\n"
-                    f"p = {mantissa} × 10$^{{{int(exponent)}}}$",
+                    f"Δ = {result['mean']:+.2f} ± {result['sem']:.2f}\n"
+                    + f"[{low:+.2f}, {high:+.2f}]".replace("-", "−")
+                    + f"\np = {result['p_holm']:.2f}",
                     fontsize=8,
                 )
         same = len(set(counts.values())) == 1
@@ -322,7 +368,8 @@ def main() -> None:
             axes[0, -1].text(
                 1.08, 0.5,
                 counts[0, 0].replace(", ", ",\n")
-                + "\n\nΔ: post-exit −\nin-port, mean;\npaired t-test,\none-sided,\nHolm p",
+                + "\n\nΔ: post-exit −\nin-port, mean of\nthe mice ± SEM\n[95% interval];\n"
+                "t-test over mice,\nHolm p",
                 color="0.3",
                 transform=axes[0, -1].transAxes, ha="left", va="center", fontsize=9,
             )  # fmt: skip
@@ -352,28 +399,32 @@ def main() -> None:
         )
         counts = []
         for col, (panel, keys) in enumerate(PANELS.items()):
-            traces = np.array(  # unit, period, source, bin
-                [
-                    [u["trace", k] * (u["mean_rate_hz"] if hz else 1) for k in keys]
-                    for d in data
-                    for u in d["units"]
-                    if u["mean_rate_hz"] >= MIN_RATE_HZ
-                ]
-            )
-            keep = np.isfinite(traces).all((1, 2, 3))
-            traces = traces[keep]
-            # the baseline of the scatter: the pre-stimulus level of each unit
-            level = np.array(
-                [
-                    u["trace", "first flash"][..., BASELINE].mean(-1)
-                    * (u["mean_rate_hz"] if hz else 1)
-                    for d in data
-                    for u in d["units"]
-                    if u["mean_rate_hz"] >= MIN_RATE_HZ
-                ]
-            )  # unit, source
-            traces -= level[keep, None, :, None]
-            counts.append(f"{len(traces)} units")
+            traces, units = [], 0  # mouse, period, source, bin
+            for d in data:
+                # unit, period, source, bin; minus the baseline of the scatter,
+                # the pre-stimulus level of each unit
+                mouse = np.array(
+                    [
+                        [
+                            (
+                                u["trace", k]
+                                - u["trace", "first flash"][..., BASELINE].mean(
+                                    -1, keepdims=True
+                                )
+                            )
+                            * (u["mean_rate_hz"] if hz else 1)
+                            for k in keys
+                        ]
+                        for u in d["units"]
+                        if u["mean_rate_hz"] >= MIN_RATE_HZ
+                    ]
+                )
+                mouse = mouse[np.isfinite(mouse).all((1, 2, 3))]
+                units += len(mouse)
+                if len(mouse):
+                    traces.append(mouse.mean(0))
+            traces = np.array(traces)
+            counts.append(f"{units} units,\n{len(traces)} mice")
             for source, axis in enumerate(axes[:, col]):
                 for period, (_, color) in enumerate(series):
                     mean = traces[:, period, source].mean(0)
@@ -394,7 +445,7 @@ def main() -> None:
             axes[0, col].set_title(f"IFI {panel}", fontsize=10)
         same = len(set(counts)) == 1
         for i, (label, color) in enumerate(
-            (*series, (f"\n{counts[0]},\n{len(mice)} mice\n(mean ± SEM)", "0.3"))
+            (*series, (f"\n{counts[0]}\n(mean of the\nmice ± SEM)", "0.3"))
             if same
             else series
         ):
