@@ -179,7 +179,7 @@ def trace_windows(prepared, trials) -> dict:
             if not after and centers[columns[-1]] >= leave:
                 continue
             slot = round(gap / SLOT_S) if np.isfinite(gap) else np.inf
-            key = float(min(slot, 7))
+            key = float(min(slot, 7)) if np.isfinite(slot) else np.inf
             key = 5.0 if key in (5.0, 6.0) else key
             grid_rows = row * n_bins + columns
             out.setdefault((after, key), []).append(grid_rows)
@@ -416,16 +416,94 @@ def unit_task(job: dict) -> dict:
         out[fold] = result
     record = {"unit": job["unit"], "folds": out}
     if job.get("traces"):
-        valid = _W["valid"]
-        if np.isfinite(mu_all[valid]).all():
-            rate = y_all[valid].mean()
-            both = np.column_stack([y_all, mu_all]) / rate
-            record["rate_hz"] = rate / dmat.BINWIDTH_S
-            record["traces"] = {
-                k: both[r].mean(0).reshape(len(TRACE_MS) // 10, 10, 2).mean(1)
-                for k, r in _W["windows"].items()
-            }
+        record |= unit_traces(y_all, mu_all)
     return record
+
+
+def unit_traces(y_all, mu_all) -> dict:
+    """Observed and held-out predicted traces of each window group (÷ mean rate)."""
+    valid = _W["valid"]
+    if not np.isfinite(mu_all[valid]).all():
+        return {}
+    rate = y_all[valid].mean()
+    both = np.column_stack([y_all, mu_all]) / rate
+    return {
+        "rate_hz": rate / dmat.BINWIDTH_S,
+        "traces": {
+            k: both[r].mean(0).reshape(len(TRACE_MS) // 10, 10, 2).mean(1)
+            for k, r in _W["windows"].items()
+        },
+    }
+
+
+def trace_task(job: dict) -> dict:
+    """Held-out traces of one unit from saved weights and scales (no fit)."""
+    unit = _W["units"][job["unit"]]
+    alignments = _W["prepared"]["alignments"]
+    spikes = np.asarray(unit["spike_times"], dtype=float)
+    y_all = fit.build_unit_counts(alignments, spikes)
+    history = dmat.build_unit_history(alignments, spikes)
+    mu_all = np.full(len(y_all), np.nan)
+    for fold, (w, scale) in job["folds"].items():
+        rows = _W["folds"][fold]
+        z = dmat.training_zscore(history, _W["parts"][fold]["fit"])[0]
+        xt = np.column_stack(
+            [
+                np.ones(len(rows["test"])),
+                _W["common"][rows["test"], : job["columns"]],
+                z[rows["test"]],
+                added_columns(rows["bases_test"], scale),
+            ]
+        )
+        mu_all[rows["test"]] = np.exp(xt @ w)
+    scored = np.isfinite(mu_all)
+    loglik = float(np.sum(xlogy(y_all[scored], mu_all[scored]) - mu_all[scored]))
+    return unit_traces(y_all, mu_all) | {"retrace_loglik": loglik}
+
+
+def retrace(name, alphas, fits: Path, output: Path, workers) -> None:
+    """Recompute the traces of every saved shape with the current window groups."""
+    s = Session(name, alphas, workers)
+    output.mkdir(parents=True, exist_ok=True)
+    for path in sorted(fits.glob(f"{name}_*.pkl")):
+        out = pickle.loads(path.read_bytes())
+        if out["unit_ids"] != [u["unit_id"] for u in s.units]:
+            raise ValueError(f"{path.name}: units differ.")
+        for shape in ("model", "saturating", "linear", "free", "lags", "depression"):
+            if shape not in out:
+                continue
+            if shape == "model":
+                scales = {f: None for f in s.folds}
+            elif shape in ("saturating", "linear"):
+                scales = {f: normalized(s.session, shape) for f in s.folds}
+            elif shape in ("free", "lags"):
+                f_ = features(s.session, shape)
+                th = out[f"{shape}_theta"]
+                scales = {f: {p: f_[p] @ th[f][p] for p in PERIODS} for f in th}
+            else:
+                scales = {
+                    f: normalized(s.session, "depression", u=u, tau=tau)
+                    for f, (u, tau) in out["depression_best"].items()
+                }
+            jobs = [
+                {
+                    "unit": i,
+                    "columns": s.columns,
+                    "folds": {f: (w, scales[f]) for f, w in r["w"].items()},
+                }
+                for i, r in enumerate(out[shape])
+            ]
+            worst = 0.0
+            for r, new in zip(
+                out[shape], s.pool.map(trace_task, jobs, chunksize=1), strict=True
+            ):
+                saved = sum(t["loglik"] for t in r["test"].values())
+                worst = max(worst, abs(new.pop("retrace_loglik") / saved - 1))
+                r.update(new)
+            print(
+                f"{path.name} {shape}: held-out loglik vs saved {worst:.1e}", flush=True
+            )
+        (output / path.name).write_bytes(pickle.dumps(out))
 
 
 class Session:
@@ -831,13 +909,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "command",
-        choices=("free", "lags", "depression", "placement", "check", "simulate"),
+        choices=(
+            "free",
+            "lags",
+            "depression",
+            "placement",
+            "check",
+            "simulate",
+            "retrace",
+        ),
     )
     parser.add_argument("--session", required=True, choices=SESSIONS)
     parser.add_argument(
         "--alphas", required=True, type=Path, help="December fit folder"
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--fits", type=Path, help="saved fits, for retrace")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--units", type=int)
     parser.add_argument("--gain", type=float, default=1.0)
@@ -858,6 +945,8 @@ def main() -> None:
         )
     elif args.command == "placement":
         placement(args.session, args.alphas)
+    elif args.command == "retrace":
+        retrace(args.session, args.alphas, args.fits, args.output, args.workers)
     elif args.command == "check":
         check(args.session, args.alphas, args.workers, args.units)
     else:
