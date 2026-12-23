@@ -29,7 +29,13 @@ are discs of radius `RADIUS_UM` with constant current density over each row,
 conductivity `SIGMA` S/m. It gives a CSD at every row, also at the shank
 ends. The CSD is then smoothed in depth with a Gaussian of `SMOOTH_UM`. The
 choice of 45 um removes fine stripes that start with the response (probably
-gain differences between channels); with 22 um the stripes stay.
+gain differences between channels); with 22 um the stripes stay. Without
+smoothing there is no early sink (the second derivative amplifies channel
+noise). Sensitivity, sigma 20 to 70 um (GRB064 and GRB061 epochs, 2026-12-16):
+epoch offset changes by 23 um or less; most early sinks move 15-60 um (deeper
+as sigma increases) and their peak time by 1 ms or less; the late, unmarked
+sinks can change to a different local minimum (up to 400 um). At 100 um the
+GRB064 offset changes by more than 50 um.
 
 Edge band: the step iCSD puts the current of sources outside the shank into
 the end rows. In a test with a sink 30-250 um outside the shank, the iCSD

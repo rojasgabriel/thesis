@@ -13,6 +13,15 @@ the task (stable units of both signs, >=2 Hz, divided by the task mean rate).
 Baseline for replay: the mean of the other replay trains of the session that
 have no flash within the gap at the same time from the first flash of the train.
 Replay flashes with the mouse in the center port are excluded and counted.
+Baseline: every curve (task and replay) is flash minus the no-flash trials or
+trains at the same time, so the shared pre-stimulus baseline (-40 to 0 ms before
+the first flash) cancels and no other baseline is taken off. The rate before
+the first flash of each replay train is in the extracted window (-300 ms on),
+but this difference does not need it.
+Timing: `peaks.evoked_time`, the time to 25% of the evoked spikes (0-80 ms),
+from the raw 1-ms curves. Check `t25_local` removes the mean of the 20 ms before
+the flash (the curves start at -20 ms), the earlier rule.
+The 5-ms boxcar on the plotted curves is for display only.
 Sessions: >=10 isolated replay flashes. Only GRB061 and GRB068 have replay, so
 intervals resample trials within session and no test across mice is possible.
 
@@ -41,7 +50,7 @@ import numpy as np
 ROOT = Path("results")
 EDGES = np.arange(-300, 1401)
 LAGS = np.arange(-20, 120)  # the same as exit_controls
-GAP = 100
+GAP = 100  # ms; flashes are on a 40 ms grid, so this keeps gaps of >=120 ms
 
 
 def in_port(entries, exits, t):
@@ -328,8 +337,24 @@ GROUPS = {
 }
 
 
+def evoked(curve, fraction=0.25, end_ms=80, baseline=0):
+    """`peaks.evoked_time` for curves from LAGS[0]: repeat the 20 bins
+    before the flash to fill its 40 ms of noise estimate (same mean and SD).
+
+    The curves are flash minus no-flash trials, so the shared pre-stimulus
+    baseline cancels (`baseline=0`). `baseline=None` takes the mean of the
+    20 ms before the flash instead (the check).
+    """
+    from thesis.ephys.analyses.glm.peaks import evoked_time
+
+    curve = np.asarray(curve, float)
+    return evoked_time(
+        np.concatenate([curve[..., LAGS < 0], curve], -1), fraction, end_ms, baseline
+    )
+
+
 def main(n_boot=2000):
-    from thesis.ephys.analyses.glm.exit_controls import index, rise_time, window
+    from thesis.ephys.analyses.glm.exit_controls import index, window
 
     rng = np.random.default_rng(417)
     sessions = load()
@@ -340,7 +365,13 @@ def main(n_boot=2000):
         early=lambda c: window(c, 20),
         late=lambda c: window(c, 60),
         index=index,
-        rise=rise_time,
+        t25=evoked,
+        # Checks of the timing: other fractions and ends of the sum.
+        t10=lambda c: evoked(c, 0.10),
+        t50=lambda c: evoked(c, 0.50),
+        t25_to70=lambda c: evoked(c, end_ms=70),
+        t25_to100=lambda c: evoked(c, end_ms=100),
+        t25_local=lambda c: evoked(c, baseline=None),
     )
 
     def interval(v):
@@ -363,6 +394,8 @@ def main(n_boot=2000):
                 flashes=int(sum((v["period"] == i).sum() for v in mine.values())),
                 curve=curves[name][m].tolist(),
                 curve_ci=interval(boots[name][m]),
+                # Share of draws without a t25 (no response above noise).
+                no_t25=float(np.isnan(evoked(boots[name][m])).mean()),
                 **{
                     k: [float(f(curves[name][m])), *interval(f(boots[name][m]))]
                     for k, f in measures.items()
