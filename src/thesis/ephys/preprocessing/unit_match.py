@@ -32,6 +32,7 @@ from scipy.signal import butter, sosfiltfilt
 HALF_WIDTH = 41  # samples each side of the spike time
 PAD = 150  # extra samples each side, so the filter edges fall outside the snippet
 N_SPIKES = 500
+CHUNK_SAMPLES = 2**21  # samples per sequential read (about 1.6 GB)
 OUT_DIR = Path("results/unit_match")
 
 
@@ -50,29 +51,70 @@ def _n_saved_channels(bin_path: Path) -> int:
     )
 
 
-def unit_waveforms(data, spike_samples, channels, sos) -> np.ndarray:
-    """Return (82, n_channels, 2): median waveform of each session half."""
-    n_samples = data.shape[0]
-    spike_samples = np.sort(spike_samples.astype(np.int64))
+def _picks(spike_samples, n_samples: int) -> np.ndarray:
+    """Up to `N_SPIKES` spike samples, evenly spaced over the session, in time order."""
+    spike_samples = np.sort(np.asarray(spike_samples).astype(np.int64))
     picks = spike_samples[
         np.linspace(
             0, len(spike_samples) - 1, min(N_SPIKES, len(spike_samples))
         ).astype(int)
     ]
     margin = HALF_WIDTH + PAD
-    picks = picks[(picks >= margin) & (picks < n_samples - margin)]
-    snippets = np.stack(
-        [data[t - margin : t + margin, channels] for t in picks]
-    ).astype(np.float32)
-    snippets = sosfiltfilt(sos, snippets, axis=1)[:, PAD:-PAD]
+    return picks[(picks >= margin) & (picks < n_samples - margin)]
+
+
+def _clean(raw: np.ndarray, sos) -> np.ndarray:
+    """(spike, 82, channel) from raw snippets (spike, 2 * (HALF_WIDTH + PAD), channel)."""
+    snippets = sosfiltfilt(sos, raw.astype(np.float32), axis=1)[:, PAD:-PAD]
     snippets -= np.median(snippets, axis=2, keepdims=True)
     snippets = gaussian_filter1d(snippets, 1, axis=1, radius=2)
     snippets -= snippets[:, :20].mean(axis=1, keepdims=True)
-    half = len(picks) // 2
+    return snippets.astype(np.float32)
+
+
+def _halves(snippets: np.ndarray) -> np.ndarray:
+    """(82, n_channels, 2): median waveform of each session half."""
+    half = len(snippets) // 2
     return np.stack(
         [np.median(snippets[:half], axis=0), np.median(snippets[half:], axis=0)],
         axis=-1,
     ).astype(np.float32)
+
+
+def session_waveforms(bin_path, n_channels, spike_times, channels, sos, batch=64):
+    """Return (unit, 82, channel, 2): the two half-session waveforms of each unit.
+
+    The raw file is read from start to end in blocks of `CHUNK_SAMPLES`, once for
+    each `batch` units, instead of one small read for each spike. The processing of
+    a snippet does not depend on the blocks, so the waveforms do not change.
+    """
+    n_samples = Path(bin_path).stat().st_size // 2 // n_channels
+    margin = HALF_WIDTH + PAD
+    out = []
+    for start in range(0, len(spike_times), batch):
+        picks = [_picks(t, n_samples) for t in spike_times[start : start + batch]]
+        times = np.concatenate(picks)
+        clean = np.empty((len(times), 2 * HALF_WIDTH, len(channels)), np.float32)
+        for a in range(0, n_samples, CHUNK_SAMPLES):
+            inside = np.flatnonzero((times >= a) & (times < a + CHUNK_SAMPLES))
+            if not len(inside):
+                continue
+            lo, hi = a - margin, min(a + CHUNK_SAMPLES + margin, n_samples)
+            lo = max(lo, 0)
+            block = np.fromfile(
+                bin_path, np.int16, (hi - lo) * n_channels, offset=lo * n_channels * 2
+            ).reshape(-1, n_channels)
+            raw = np.stack(
+                [
+                    block[t - margin - lo : t + margin - lo, channels]
+                    for t in times[inside]
+                ]
+            )
+            clean[inside] = _clean(raw, sos)
+        edges = np.cumsum([0, *map(len, picks)])
+        out += [_halves(clean[i:j]) for i, j in zip(edges[:-1], edges[1:])]
+        print(f"{len(out)} of {len(spike_times)} units", flush=True)
+    return np.stack(out)
 
 
 def extract_session(subject: str, session: str, unit_criteria_id: int = 1) -> Path:
@@ -95,12 +137,9 @@ def extract_session(subject: str, session: str, unit_criteria_id: int = 1) -> Pa
     bin_path = _raw_file(
         subject, session, sorting["dataset_name"], sorting["probe_num"]
     )
-    data = np.memmap(bin_path, dtype=np.int16, mode="r").reshape(
-        -1, _n_saved_channels(bin_path)
-    )
     sos = butter(3, 300, btype="highpass", fs=sampling_rate, output="sos")
-    waveforms = np.stack(
-        [unit_waveforms(data, times, channels, sos) for times in spike_times]
+    waveforms = session_waveforms(
+        bin_path, _n_saved_channels(bin_path), spike_times, channels, sos
     )
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
