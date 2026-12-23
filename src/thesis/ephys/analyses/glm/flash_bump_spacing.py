@@ -80,6 +80,18 @@ and this simulation has no history effect.
 
 No other number of bumps, window or penalty is tried.
 
+AMENDMENT, 2026-12-23, after the planned simulation with 8 bumps and before any
+result with 15 bumps was seen. In the planned simulation the flashes are the
+only signal, so the held-out D² is about 0 and the folds choose a penalty 100 to
+1000 times stronger than for the real units. That flattens every kernel (post-exit
+peak 0.12, simulated spikes 0.84), so that simulation cannot test the spacing.
+It is kept and reported. A second simulation ("other terms") changes one thing:
+the simulated unit also has the task and spike-history terms of its saved fit
+with 8 bumps (mean over the folds), so that the one penalty of the unit is chosen
+under real conditions. Kernels, heights, units and measures are those of the plan.
+Its spikes depend on its own past spikes, so it also covers the history limit
+above. The figure shows this second simulation.
+
 Run (on Hodgkin, in a folder apart from the saved results; `--data` is the
 checkout with the saved windows, video features and unit cache):
 
@@ -88,6 +100,7 @@ checkout with the saved windows, video features and unit cache):
     ... predict --session SESSION --data DATA --output OUT/gap_15
     ... check --session SESSION --data DATA --output OUT/check --gap-term --saved SAVED
     ... simulate --data DATA --output OUT/simulation_15 --gap-term
+    ... simulate --data DATA --output OUT/simulation_terms_15 --gap-term --saved SAVED
     ... report --output OUT
 
 `THESIS_GLM_MODEL` sets the number of bumps: M5 (8) or M5_FLASH15 (15).
@@ -131,6 +144,9 @@ FIRST = len(GAPS)  # the place of the first flash of a trial in the traces
 SIMULATED_SESSION = "GRB006_20240821_121447"
 SIMULATED_UNITS = 24
 SIMULATION_SEED = 20261223
+HISTORY_MS = 110  # the history basis ends at 100 ms
+MAX_PER_BIN = 0.5  # a limit against runaway of the simulated history
+CALIBRATIONS = 6  # draws that set the constant; the last one is used
 SAVED_TOLERANCE = 1e-6
 WINDOWS, VIDEO = "stimulus_windows_me.npz", "video_me_features.npz"
 DESIGN = "common_design_me.npy"
@@ -247,8 +263,47 @@ def true_kernels(lag_ms: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return in_port, np.where((lag_ms >= 20) & (lag_ms < 50), fall, 0.0)
 
 
-def simulated_units(prepared: dict) -> list[dict]:
-    """Return units with real spike counts and a known flash response."""
+def other_terms(prepared: dict, unit: dict, saved: Path, valid: np.ndarray):
+    """Return the log rate of the terms that are not flashes, and the history filter.
+
+    From the saved folds of the unit (mean over the folds). The filter is the
+    change of the log rate at 1, 2, ... ms after a spike. The history columns
+    are scaled over all valid bins, not over those of each fold.
+    """
+    names = json.loads((saved / DESIGN).with_suffix(".json").read_text())[
+        "column_names"
+    ]
+    weights = np.mean(
+        [f["coefficients"] for f in folds(saved)[unit["unit_id"]]["folds"]], 0
+    )
+    keep = [i for i, n in enumerate(names) if not n.startswith(("flash_", "gain_"))]
+    design = np.load(saved / DESIGN, mmap_mode="r")
+    drive = design[:, keep] @ weights[keep]
+    history = dmat.build_unit_history(prepared["alignments"], unit["spike_times"])
+    _, _, scale = dmat.training_zscore(history, valid)
+    # The columns of one spike in the first bin of the first trial.
+    spike = prepared["alignments"][0] + prepared["relative_centers"][:1]
+    one = dmat.build_unit_history(prepared["alignments"], spike)
+    bins = len(prepared["relative_centers"])
+    return drive, (one[1:bins] @ (weights[len(names) :] / scale))[:HISTORY_MS]
+
+
+def spikes_with_history(log_rate, history, rng) -> np.ndarray:
+    """Draw Poisson counts (trial, bin) with a log-rate filter on past spikes."""
+    drive = np.pad(log_rate, ((0, 0), (0, len(history))))
+    counts = np.zeros(log_rate.shape, dtype=int)
+    for t in range(log_rate.shape[1]):
+        counts[:, t] = rng.poisson(np.minimum(np.exp(drive[:, t]), MAX_PER_BIN))
+        for row in np.flatnonzero(counts[:, t]):
+            drive[row, t + 1 : t + 1 + len(history)] += counts[row, t] * history
+    return counts
+
+
+def simulated_units(prepared: dict, saved: Path | None) -> list[dict]:
+    """Return units with real spike counts and a known flash response.
+
+    With `saved`, also with the other terms of the saved fits (the amendment).
+    """
     trials = dmat._load_selected_trials(prepared)
     shape = (len(trials), len(prepared["relative_centers"]))
     valid = dmat._valid_bin_mask(prepared)
@@ -273,10 +328,20 @@ def simulated_units(prepared: dict) -> list[dict]:
     rng = np.random.default_rng(SIMULATION_SEED)
     out = []
     for i in picked:
-        rate = shape_of_rate * spikes[i] / shape_of_rate[valid].sum()
-        out.append(
-            {**units[i], "spike_times": np.repeat(times.ravel(), rng.poisson(rate))}
-        )
+        if saved is None:
+            rate = shape_of_rate * spikes[i] / shape_of_rate[valid].sum()
+            counts = rng.poisson(rate)
+        else:
+            terms, history = other_terms(prepared, units[i], saved, valid)
+            log_rate = np.log(shape_of_rate) + terms
+            log_rate += np.log(spikes[i] / np.exp(log_rate[valid]).sum())
+            for _ in range(CALIBRATIONS):  # the history changes the spike count
+                counts = spikes_with_history(log_rate.reshape(shape), history, rng)
+                counts = counts.ravel()
+                log_rate += np.log(spikes[i] / counts[valid].sum())
+            print(f"unit {units[i]['unit_id']}: {spikes[i]:.0f} real spikes, "
+                  f"{counts[valid].sum()} simulated", flush=True)  # fmt: skip
+        out.append({**units[i], "spike_times": np.repeat(times.ravel(), counts)})
     return out
 
 
@@ -284,7 +349,8 @@ def simulate(root: Path, data: Path, args) -> None:
     """Fit the simulated units and save their traces."""
     folder = root / SIMULATED_SESSION
     write_design(SIMULATED_SESSION, folder, data, args.gap_term)
-    units = simulated_units(dmat._load_windows(folder / WINDOWS))
+    saved = args.saved and args.saved / SIMULATED_SESSION
+    units = simulated_units(dmat._load_windows(folder / WINDOWS), saved)
     # The unit table that `unit_predictions` reads.
     cache = root / "figures/cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -521,16 +587,24 @@ def report(output: Path) -> None:
             )
             result.setdefault("scores", {})[f"{form}, {score}"] = stats
             print(f"{form}, {score}, 15 minus 8 bumps:", json.dumps(stats))
-    simulation = {
-        n: load(output / f"simulation_{n}" / SIMULATED_SESSION / "traces.npz")[0]
-        for n in (8, 15)
-        if (output / f"simulation_{n}" / SIMULATED_SESSION / "traces.npz").exists()
-    }
-    if simulation:
-        print("\nSIMULATION, one row for each simulated unit; first the mean trace")
+    for kind in ("simulation", "simulation_terms"):  # the figure: the last one
+        paths = {
+            n: output / f"{kind}_{n}" / SIMULATED_SESSION / "traces.npz"
+            for n in (8, 15)
+        }
+        loaded = {n: load(p) for n, p in paths.items() if p.exists()}
+        simulation = {n: x for n, (x, _) in loaded.items()}
+        if 8 not in simulation:
+            continue
+        print(f"\n{kind.upper()}: first the mean trace, then units (4 of 24 shown)")
+        for n, (_, f) in loaded.items():
+            print(f"{n} bumps: median penalty {np.median(f['alpha']):.1g}, "
+                  f"D² {np.median(f['d2']):.4f}")  # fmt: skip
         seen = simulation[8][..., 0]
+        for x in simulation.values():  # the same simulated spikes
+            np.testing.assert_array_equal(x[..., 0], seen)
         pooled = {f"{n} bumps": x[..., 1] for n, x in simulation.items()}
-        result["simulation, mean trace"] = {
+        result[f"{kind}, mean trace"] = {
             name: {
                 "in-port peak time, 10 ms bins": float(peak_time(x.mean(0)[0, -1], 10)),
                 "in-port peak time, 5 ms bins": float(peak_time(x.mean(0)[0, -1], 5)),
@@ -538,9 +612,9 @@ def report(output: Path) -> None:
             }
             for name, x in {"observed": seen, **pooled}.items()
         }  # fmt: skip
-        print(json.dumps(result["simulation, mean trace"], indent=2))
-        result["simulation"] = compare(seen, pooled)
-        show(result["simulation"])
+        print(json.dumps(result[f"{kind}, mean trace"], indent=2))
+        result[kind] = compare(seen, pooled)
+        show(result[kind])
     (output / "flash_bump_spacing.json").write_text(json.dumps(result, indent=2))
     if "gap_15" in mice and 15 in simulation:
         draw(output, subjects, mice, simulation, result)
@@ -629,7 +703,7 @@ def main() -> None:
     parser.add_argument("--session", choices=SESSIONS)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--data", type=Path, default=Path("."))
-    parser.add_argument("--saved", type=Path, help="check: the folder of saved fits")
+    parser.add_argument("--saved", type=Path, help="the folder of saved fits, 8 bumps")
     parser.add_argument("--fits", type=Path, help="predict: the folder of the fits")
     parser.add_argument("--gap-term", action="store_true")
     parser.add_argument("--units", type=int, nargs="*", help="fit: only these units")
