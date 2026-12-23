@@ -22,11 +22,17 @@ response. The split (StimulusResponse rule on all first flashes of the track)
 is only a printed check in the report. A unit-session needs `MIN_TRIALS` paired
 trials.
 
-Flashes (gap-matched, paired in each completed trial): the last flash whose
-window (-40 to 120 ms) is in the port, and the first flash whose window
-starts at or after the center exit and ends before the response entry; both
-at least 80 ms after the flash before (the first flash of a train has no
-flash before and is not used). Only trials with both.
+Flashes (paired in each completed trial): the last flash whose window (-40 to
+120 ms) is in the port, and the first flash whose window starts at or after the
+center exit and ends before the response entry; both 160 ms or more after the
+flash before (`GAP_MIN_MS`; the first flash of a train has no flash before and is
+not used): after a shorter gap the response to the flash before is still in the
+window or in the 40 ms before the flash (Gabriel, 2026-12-17). Only trials with
+both. The two gaps of a pair are not matched: too few trials have both flashes in
+one gap class (160, 200-240, >= 280 ms) for `MIN_TRIALS`, in GRB061 in no
+session. The report has the median gap of each period (`counts`). Check, "gaps
+>= 80 ms": the same with 80 ms or more, with its own figure, because with 160 ms
+GRB061 has 2 of its 6 sessions, too few trials for the timing (60) or 3 sessions.
 
 Baseline: the pre-stimulus rate of the unit in each session, the mean from
 -40 to 0 ms before the first flash of the trial, all trials; the same value for
@@ -49,10 +55,8 @@ middle (75 ms) and makes the difference too small. With the pre-stimulus
 baseline the firing level counts too, so read the timing in the check, where
 only the response to the flash is left. The window starts at 30 ms and misses
 the start of the post-exit response, so the report also has the time of the
-largest 10-ms bin of the mean trace of each mouse (0–120 ms). With gaps from 80
-ms the in-port trace has no clear peak, so this module does not resolve the
-timing of all units. In the check by class only the positive (or negative) part
-of the response counts.
+largest 10-ms bin of the mean trace of each mouse (0–120 ms). In the check by
+class only the positive (or negative) part of the response counts.
 
 a. Each term is the difference of two independent half-trial estimates (odd and
    even trials): noise = in-port, odd − even; change = post-exit in one half −
@@ -87,8 +91,9 @@ open marker (a: each mouse, intervals over tracks). The report also has the
 pooled median with the hierarchical bootstrap (mice, then units). No GLM fits,
 no video. The exit comes with sounds (go cue before it).
 
-Writes `figures/unit_tracking/movement.svg` and
-`results/unit_tracking/movement.json`.
+Writes `figures/unit_tracking/movement.svg`, `movement_gaps_80.svg` (the check)
+and `results/unit_tracking/movement.json`. A panel leaves out a mouse that has
+too few trials for it, and gives the number of mice.
 
     THESIS_CACHE_DIR=figures/cache uv run python -m \\
         thesis.ephys.analyses.tracked_movement
@@ -112,6 +117,7 @@ from thesis.ephys.analyses.unit_tracking import (
     BIN_S,
     DAY_BINS,
     FF_BASE,
+    GAP_MIN_MS,
     MARKERS,
     MEAN_RATE_S,
     MICE,
@@ -145,16 +151,19 @@ OUT = Path("results/unit_tracking")
 FIRST_SESSION = {"GRB064": "20260916_132939", "GRB061": "20261109_134551"}
 # Last session before and first session after a tracking break.
 BREAKS = {"GRB061": ("20261113_133142", "20261116_133457")}
-GAP_MIN_MS = 75  # gaps are 40-ms steps with a few ms of jitter: >= 80 ms
+GAP_CHECK_MS = 75  # the check: gaps of 80 ms or more (40-ms steps, jitter < 1 ms)
 THIRDS = ("fast", "middle", "slow")
 KINDS = ("all", "excited", "suppressed")  # the classes: printed check only
 IN_PORT, POST_EXIT = PERIOD_COLORS["in port"], PERIOD_COLORS["after exit"]
 N_PERMUTATIONS = 9999
 
 
-@cached(version="v2")
-def gap_matched(subject: str, session: str) -> pd.DataFrame:
-    """Per unit: counts around gap-matched paired flashes, with trial facts."""
+@cached(version="v1")
+def paired_counts(subject: str, session: str, min_gap_ms: int) -> pd.DataFrame:
+    """Per unit: counts around the paired flashes, with trial facts.
+
+    Each of the two flashes has a gap of `min_gap_ms` or more.
+    """
     table = fetch_unit_table(subject, session, 1, include_metrics=True)
     spikes = [np.sort(np.asarray(s, float)) for s in table["spike_times_s"]]
     n = len(spikes)
@@ -168,6 +177,7 @@ def gap_matched(subject: str, session: str) -> pd.DataFrame:
         )
     done = trials[(trials["early_withdrawal"] == 0) & trials["response"].isin((-1, 1))]
     port_t, move_t, first_t, move_time, latency, side = [], [], [], [], [], []
+    port_gap, move_gap = [], []
     all_time, paired = [], []
     for flashes, entry, leave, response, choice in zip(
         done["stim_pulse_times_s"],
@@ -181,7 +191,7 @@ def gap_matched(subject: str, session: str) -> pd.DataFrame:
         if not len(f) or not np.isfinite([entry, leave, response]).all():
             continue
         gap = np.diff(f, prepend=np.nan) * 1000
-        ok = gap >= GAP_MIN_MS
+        ok = gap >= min_gap_ms
         inside = ok & (f + MOV_EDGES[0] >= entry) & (f + MOV_EDGES[-1] <= leave)
         outside = ok & (f + MOV_EDGES[0] >= leave) & (f + MOV_EDGES[-1] <= response)
         all_time.append(response - leave)
@@ -189,6 +199,8 @@ def gap_matched(subject: str, session: str) -> pd.DataFrame:
         if paired[-1]:
             port_t.append(f[inside][-1])
             move_t.append(f[outside][0])
+            port_gap.append(gap[inside][-1])
+            move_gap.append(gap[outside][0])
             first_t.append(f[0])
             move_time.append(response - leave)
             latency.append(f[outside][0] - leave)
@@ -208,26 +220,28 @@ def gap_matched(subject: str, session: str) -> pd.DataFrame:
     for key, value in session_facts.items():
         rows[key] = value
     for key, value in (
-        ("gm_move_time", np.array(move_time)),
-        ("gm_latency", np.array(latency)),
-        ("gm_side", np.array(side, dtype=int)),
+        ("pair_move_time", np.array(move_time)),
+        ("pair_latency", np.array(latency)),
+        ("pair_side", np.array(side, dtype=int)),
+        ("pair_port_gap", np.array(port_gap)),
+        ("pair_move_gap", np.array(move_gap)),
         ("all_move_time", np.array(all_time)),
         ("all_paired", np.array(paired)),
     ):
         rows[key] = objects([value] * n)
-    rows["n_gm"] = len(port_t)
+    rows["n_pairs"] = len(port_t)
     if port_t:
-        rows["gm_port"] = objects(
+        rows["pair_port"] = objects(
             [counts(s, port_t, MOV_EDGES).astype(np.int32) for s in spikes]
         )
-        rows["gm_move"] = objects(
+        rows["pair_move"] = objects(
             [counts(s, move_t, MOV_EDGES).astype(np.int32) for s in spikes]
         )
-        rows["gm_mean"] = objects(
+        rows["pair_mean"] = objects(
             [counts(s, first_t, MEAN_RATE_S)[:, 0] for s in spikes]
         )
     else:
-        for column in ("gm_port", "gm_move", "gm_mean"):
+        for column in ("pair_port", "pair_move", "pair_mean"):
             rows[column] = objects([None] * n)
     return rows
 
@@ -254,22 +268,28 @@ def corrected(u: pd.Series, period: str, own_baseline: bool) -> np.ndarray:
 
 
 def summary(groups: list) -> dict:
-    """Pooled median with its hierarchical interval, and the mean of the mice ± SEM."""
+    """Pooled median with its hierarchical interval, and the mean of the mice ± SEM.
+
+    A mouse with no unit is left out; empty if no mouse has one.
+    """
     named = {m: g for m, g in zip(MICE, groups, strict=True) if len(g)}
+    if not named:
+        return {}
     return hierarchical_interval(list(named.values())) | mouse_mean(named)
 
 
 def build_tracks(
-    mouse: str, own_baseline: bool = False
+    mouse: str, own_baseline: bool, min_gap_ms: int
 ) -> tuple[list, pd.DataFrame, dict]:
-    """Tracks and their gap-matched trials in each session: "all", then by class."""
+    """Tracks and their paired trials in each session: "all", then by class."""
     units, pairs = load_mouse(mouse)
     sessions = sorted(s for s in units["session"].unique() if s >= FIRST_SESSION[mouse])
-    gm = pd.concat(
-        [gap_matched(mouse, s).assign(session=s) for s in sessions], ignore_index=True
+    paired = pd.concat(
+        [paired_counts(mouse, s, min_gap_ms).assign(session=s) for s in sessions],
+        ignore_index=True,
     )
     units = units.merge(
-        gm, on=["session", "unit_id"], how="left", validate="one_to_one"
+        paired, on=["session", "unit_id"], how="left", validate="one_to_one"
     )
     use = units[~units["duplicate"] & (units["session"] >= FIRST_SESSION[mouse])]
     tracks = []
@@ -279,12 +299,12 @@ def build_tracks(
         if not ffs:
             continue
         kind = track_class(ffs)
-        g = g[g["n_gm"].fillna(0) >= MIN_TRIALS]
+        g = g[g["n_pairs"].fillna(0) >= MIN_TRIALS]
         if not len(g):
             continue
-        both = np.concatenate([*g["gm_port"], *g["gm_move"]])
+        both = np.concatenate([*g["pair_port"], *g["pair_move"]])
         latency_from = both.mean(0) * (1 if kind == "excited" else -1)
-        norm = np.concatenate(list(g["gm_mean"])).mean() / np.ptp(MEAN_RATE_S)
+        norm = np.concatenate(list(g["pair_mean"])).mean() / np.ptp(MEAN_RATE_S)
         if norm < MIN_RATE:
             continue
         tracks.append(
@@ -298,11 +318,11 @@ def build_tracks(
                     dict(
                         session=u["session"],
                         day=int(u["day"]),
-                        port=corrected(u, "gm_port", own_baseline),
-                        move=corrected(u, "gm_move", own_baseline),
-                        move_time=u["gm_move_time"],
-                        latency=u["gm_latency"],
-                        side=u["gm_side"],
+                        port=corrected(u, "pair_port", own_baseline),
+                        move=corrected(u, "pair_move", own_baseline),
+                        move_time=u["pair_move_time"],
+                        latency=u["pair_latency"],
+                        side=u["pair_side"],
                         base_noise=0
                         if own_baseline
                         else (u["ff"][:, FF_BASE].mean(1) / BIN_S).var(ddof=1)
@@ -433,7 +453,7 @@ def movement_thirds(tracks: list) -> list:
 
 
 def pair_share(units: pd.DataFrame, mouse: str) -> dict:
-    """Share of completed trials with a gap-matched pair, in each third of movement time."""
+    """Share of completed trials with a flash pair, in each third of movement time."""
     shares = {k: [] for k in THIRDS}
     one = units[units["session"] >= FIRST_SESSION[mouse]].drop_duplicates("session")
     for _, u in one.iterrows():
@@ -626,7 +646,7 @@ def timing(tracks: list, rng, n_boot: int = 500) -> list:
 def strip(ax, x: float, groups: dict, color, lim: float, seed: int) -> None:
     """Units of each mouse as light points, open means, mean of the mice ± SEM."""
     rng = np.random.default_rng(seed)
-    groups = {m: np.asarray(v, float) for m, v in groups.items()}
+    groups = {m: np.asarray(v, float) for m, v in groups.items() if len(v)}
     for k, (mouse, values) in enumerate(groups.items()):
         values = values[np.isfinite(values)]
         at = x - 0.2 + 0.22 * k + rng.uniform(-0.07, 0.07, len(values))
@@ -687,13 +707,19 @@ def plot(
     tracks: list,
     times: list,
     threshold: float,
+    name: str,
 ) -> None:
     times = [t for t in times if t["kind"] == "all"]
     thirds = [t for t in thirds if t["kind"] == "all"]
     sided = [t for t in times if "shift, left turn" in t]
+    # A mouse with too few trials for a panel is not in it.
+    mice = [m for m in MICE if any(t["mouse"] == m for t in sided)]
+
+    def count(n):
+        return "1 mouse" if n == 1 else f"{n} mice"
 
     def by_mouse(key):
-        return {m: [t[key] for t in sided if t["mouse"] == m] for m in MICE}
+        return {m: [t[key] for t in sided if t["mouse"] == m] for m in mice}
 
     def limit(values):
         return float(np.nanpercentile(np.abs(values), 98))
@@ -707,13 +733,12 @@ def plot(
         ax = axes[0]
         for k, mouse in enumerate(MICE):
             r = report["movement_vs_drift"][mouse]["all"]
-            x = [b["days_median"] for b in r["drift"]]
+            # The second mouse a little to the right: both can have a point at 1 day.
+            x = [b["days_median"] + k for b in r["drift"]]
             ax.plot(x, [b["rms"] for b in r["drift"]], color=IN_PORT, lw=1.2)
-            for b in r["drift"]:
-                ax.plot([b["days_median"]] * 2, b["ci"], color=IN_PORT, lw=1)
-                median_marker(
-                    ax, b["days_median"], b["rms"], MARKERS[mouse], IN_PORT, size=5
-                )
+            for at, b in zip(x, r["drift"], strict=True):
+                ax.plot([at] * 2, b["ci"], color=IN_PORT, lw=1)
+                median_marker(ax, at, b["rms"], MARKERS[mouse], IN_PORT, size=5)
             m, at = r["movement"], -9 + 3 * k
             ax.plot([at] * 2, m["ci"], color=POST_EXIT, lw=1.3)
             median_marker(ax, at, m["rms"], MARKERS[mouse], POST_EXIT, size=5)
@@ -750,19 +775,22 @@ def plot(
 
         # b: mean flash response in-port and after each turn
         ax = axes[1]
-        for name, color, ls in (
+        for label, color, ls in (
             ("in-port", IN_PORT, "-"),
             ("post-exit, left turn", POST_EXIT, "-"),
             ("post-exit, right turn", POST_EXIT, "--"),
         ):
             traces = np.array(
                 [
-                    np.mean([t["traces"][name] for t in sided if t["mouse"] == m], 0)
-                    for m in MICE
+                    np.mean([t["traces"][label] for t in sided if t["mouse"] == m], 0)
+                    for m in mice
                 ]
             )
-            mean, sem = traces.mean(0), traces.std(0, ddof=1) / np.sqrt(len(traces))
+            mean = traces.mean(0)
             ax.plot(MOV_CENTERS_MS, mean, color=color, ls=ls, lw=1.5)
+            if len(mice) == 1:
+                continue
+            sem = traces.std(0, ddof=1) / np.sqrt(len(mice))
             ax.fill_between(
                 MOV_CENTERS_MS, mean - sem, mean + sem, color=color, alpha=0.15, lw=0
             )
@@ -772,7 +800,7 @@ def plot(
         ax.set_ylim(low, high + 0.38 * (high - low))
         for k, (text, color) in enumerate(
             (
-                (f"in-port, {len(sided)} units", IN_PORT),
+                (f"in-port, {len(sided)} units, {count(len(mice))}", IN_PORT),
                 ("post-exit, left turn (solid)", POST_EXIT),
                 ("post-exit, right turn (dashed)", POST_EXIT),
             )
@@ -819,7 +847,7 @@ def plot(
             ax.set_ylim(-lim, lim)
             ax.set_ylabel(label)
             ax.set_xlabel(
-                f"one point per unit\n(open: {np.sum(np.abs(values) > lim)} past the axis)"
+                f"one point per unit, {count(len(mice))}\n(open: {np.sum(np.abs(values) > lim)} past the axis)"
             )
 
         # e: movement time
@@ -831,6 +859,8 @@ def plot(
         r = report["movement_time"]["all"]["mice"]
         for k, mouse in enumerate(MICE):
             for x, n in enumerate(THIRDS):
+                if mouse not in r[n]["mean_of_each_mouse"]:
+                    continue
                 median_marker(
                     ax,
                     x + 0.1 + 0.08 * k,
@@ -842,7 +872,7 @@ def plot(
         ax.errorbar(
             range(3),
             [r[n]["mean_of_mice"] for n in THIRDS],
-            yerr=[r[n]["sem_of_mice"] or 0 for n in THIRDS],
+            yerr=[r[n]["sem_of_mice"] or np.nan for n in THIRDS],
             color="black",
             marker="o",
             ms=5,
@@ -856,7 +886,8 @@ def plot(
         ax.set_xlim(-0.2, 2.4)
         facts["unit_values_past_axes"] = int(np.sum(np.abs(every) > lim))
         ax.set_xlabel(
-            f"third of movement time (median)\n{len(thirds)} units in ≥ 3 sessions "
+            f"third of movement time (median)\n{len(thirds)} units in ≥ 3 sessions, "
+            f"{count(len({t['mouse'] for t in thirds}))} "
             f"({facts['unit_values_past_axes']} values past the axis)"
         )
         ax.set_ylabel("post-exit change\n(post-exit − in-port, ÷ mean rate)")
@@ -880,18 +911,18 @@ def plot(
             ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
         label_panels(axes, x=-0.2, y=1.04)
         fig.savefig(
-            Path("figures/unit_tracking/movement.png"), dpi=150, bbox_inches="tight"
+            Path("figures/unit_tracking", f"{name}.png"), dpi=150, bbox_inches="tight"
         )
-        print(save_figure(fig, OUT / "movement"))
+        print(save_figure(fig, OUT / name))
 
 
 def turn_side_within_rate(
-    mouse: str, sessions: list, rng, own_baseline: bool = False
+    mouse: str, sessions: list, rng, own_baseline: bool, min_gap_ms: int
 ) -> dict:
     """Population control: the fast after-exit response by turn side within each rate.
 
-    All units of each session; the gap-matched after-exit flash of each
-    completed trial; rate 20–40 ms after it minus the pre-stimulus rate of the
+    All units of each session; the first post-exit flash of each completed trial
+    with a gap of `min_gap_ms` or more; rate 20–40 ms after it minus the pre-stimulus rate of the
     session (or minus -40–0 ms before it if `own_baseline`), in spikes/s per unit. Fast trains are rewarded on the right, so the turn side
     goes with the rate; the left-turn effect is fitted with the rate as a
     factor and tested by shuffling the side within each rate.
@@ -918,7 +949,7 @@ def turn_side_within_rate(
                 continue
             gap = np.diff(f, prepend=np.nan) * 1000
             outside = (
-                (gap >= GAP_MIN_MS)
+                (gap >= min_gap_ms)
                 & (f + MOV_EDGES[0] >= ends[1])
                 & (f + MOV_EDGES[-1] <= ends[2])
             )
@@ -996,6 +1027,8 @@ def drift_report(change: pd.DataFrame, rng) -> dict:
         for kind in KINDS:
             q = change[(change["kind"] == kind) & (change["mouse"] == mouse)]
             mv = q[q["term"] == "movement"]
+            if not len(mv):
+                continue
             drift = []
             for lo, hi in zip(DAY_BINS[:-1], DAY_BINS[1:], strict=False):
                 d = q[(q["term"] == "drift") & (q["days"] >= lo) & (q["days"] < hi)]
@@ -1029,15 +1062,46 @@ def drift_report(change: pd.DataFrame, rng) -> dict:
     return out
 
 
-def analyze(own_baseline: bool) -> tuple:
-    """Return the report and what `plot` needs, with one of the two baselines."""
+def pair_facts(units: pd.DataFrame, mouse: str, tracks: list) -> dict:
+    """Flash pairs, sessions and units of a mouse, and the gaps before the two flashes."""
+    one = units[units["session"] >= FIRST_SESSION[mouse]].drop_duplicates("session")
+    used = one[one["n_pairs"] >= MIN_TRIALS]
+    port, move = (
+        np.concatenate([np.empty(0), *used[c]])
+        for c in ("pair_port_gap", "pair_move_gap")
+    )
+    every = [t for t in tracks if t["kind"] == "all" and t["mouse"] == mouse]
+    return {
+        "trials_with_a_flash_pair": int(one["n_pairs"].sum()),
+        "sessions_with_a_flash_pair": int((one["n_pairs"] > 0).sum()),
+        "sessions_used": len(used),
+        "trials_used": len(port),
+        "units": len(every),
+        "unit_sessions": sum(len(t["sessions"]) for t in every),
+        "median_gap_ms": {
+            "in-port": float(np.median(port)),
+            "post-exit": float(np.median(move)),
+        }
+        if len(port)
+        else None,
+        "share_of_pairs_with_the_same_gap": float(
+            np.mean(np.rint(port / 40) == np.rint(move / 40))
+        )
+        if len(port)
+        else None,
+    }
+
+
+def analyze(own_baseline: bool, min_gap_ms: int) -> tuple:
+    """Return the report and what `plot` needs, with one baseline and one gap rule."""
     rng = np.random.default_rng(0)
     tracks, data = [], {}
     for mouse in MICE:
-        t, units, pairs = build_tracks(mouse, own_baseline)
+        t, units, pairs = build_tracks(mouse, own_baseline, min_gap_ms)
         tracks.extend(t)
         data[mouse] = (units, pairs)
     report: dict = {
+        "counts": {m: pair_facts(data[m][0], m, tracks) for m in MICE},
         "tracks": {m: sum(t["mouse"] == m for t in tracks) for m in MICE},
         "tracks_by_class": {
             k: {
@@ -1112,6 +1176,7 @@ def analyze(own_baseline: bool) -> tuple:
                 for p in ("in-port", "post-exit")
             }
             for m in MICE
+            if any(t["mouse"] == m for t in items)
         }
         report["timing"][kind] = entry
 
@@ -1136,7 +1201,7 @@ def analyze(own_baseline: bool) -> tuple:
                 for m in MICE
             ]
             s = summary(groups)
-            med[n], ci[n] = s["median"], s["interval_95"]
+            med[n], ci[n] = s.get("median"), s.get("interval_95")
             mice[n] = mouse_mean(dict(zip(MICE, groups, strict=True)))
         slope_groups = [
             np.array(
@@ -1170,6 +1235,22 @@ def analyze(own_baseline: bool) -> tuple:
             move, t, "post-exit"
         ) - peak_response(port, t, "in-port")
     allv = np.array([v for (kind, _), v in pooled.items() if kind == "all"])
+    changes = {
+        m: [
+            pooled["all", t["track"]]
+            for t in tracks
+            if (t["kind"], t["mouse"]) == ("all", m)
+        ]
+        for m in MICE
+    }
+    report["change_all_units"] = mouse_mean(changes) | {
+        "interval_of_each_mouse": {
+            m: track_boot(v, np.arange(len(v)), rng, stat=np.mean)
+            for m, v in changes.items()
+            if v
+        },
+        "units": {m: len(v) for m, v in changes.items()},
+    }
     lim = float(np.nanpercentile(np.abs(allv), 98))
     report["spike_duration"]["display_limit"] = lim
     report["spike_duration"]["past_axes"] = int(np.sum(np.abs(allv) > lim))
@@ -1190,9 +1271,9 @@ def analyze(own_baseline: bool) -> tuple:
             entry[width] = {
                 **mouse_mean(by_mouse),
                 "units_per_mouse": {m: len(v) for m, v in by_mouse.items()},
-                "median": s["median"],
-                "ci": s["interval_95"],
-                "median_of_each_mouse": s["median_of_each_mouse"],
+                "median": s.get("median"),
+                "ci": s.get("interval_95"),
+                "median_of_each_mouse": s.get("median_of_each_mouse"),
                 "by_mouse": by_mouse,
             }
         a = np.concatenate([np.array(v) for v in entry["narrow"]["by_mouse"].values()])
@@ -1208,6 +1289,7 @@ def analyze(own_baseline: bool) -> tuple:
             sorted(s for s in data[m][0]["session"].unique() if s >= FIRST_SESSION[m]),
             rng,
             own_baseline,
+            min_gap_ms,
         )
         for m in MICE
     }
@@ -1216,9 +1298,17 @@ def analyze(own_baseline: bool) -> tuple:
 
 def main() -> None:
     Path("figures/unit_tracking").mkdir(parents=True, exist_ok=True)
-    report, *drawn = analyze(own_baseline=False)
-    plot(report, *drawn)
-    report["check, 40 ms before each flash"] = analyze(own_baseline=True)[0]
+    reports = {}
+    for min_gap_ms, name in (
+        (GAP_MIN_MS, "movement"),
+        (GAP_CHECK_MS, "movement_gaps_80"),
+    ):
+        report, *drawn = analyze(False, min_gap_ms)
+        plot(report, *drawn, name)
+        report["check, 40 ms before each flash"] = analyze(True, min_gap_ms)[0]
+        reports[name] = report
+    report = reports["movement"]
+    report["check, gaps >= 80 ms"] = reports["movement_gaps_80"]
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "movement.json").write_text(json.dumps(report, indent=1, default=float))
     print("written")

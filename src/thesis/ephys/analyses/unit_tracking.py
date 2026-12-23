@@ -29,9 +29,15 @@ Events and trials: first flash = the first flash of each saved task trial
 (`task_events.fetch_task_stimulus_pulses`). Post-exit change: completed trials
 (no early withdrawal, a left or right response); in each, the last flash whose
 window (-40 to 120 ms) is in the port, and the first flash whose window starts
-at or after the center exit and ends before the response entry. Only trials
-with both (paired), and sessions with `MIN_TRIALS` of them. The gap before the
-two flashes is not matched here (`tracked_movement.py` does that).
+at or after the center exit and ends before the response entry. Both come 160 ms
+or more after the flash before (`GAP_MIN_MS`; the first flash of a train has no
+flash before and is not used): after a shorter gap the response to the flash
+before is still in the window or in the 40 ms before the flash (Gabriel,
+2026-12-17). Only trials with both (paired), and sessions with `MIN_TRIALS` of
+them. The two gaps of a pair can differ. Check, "all gaps": every flash, also
+the first of a train. It has its own figures (`exit_change_all_gaps.svg`,
+`responses_all_gaps.svg`), because with 160 ms only 2 of the 6 GRB061 sessions
+have enough trials: one pair of sessions, and no unit in 3 sessions.
 
 Measures:
 - first-flash similarity: Pearson r of two traces (trial-mean rate, 10-ms
@@ -129,6 +135,9 @@ MEAN_RATE_S = np.array([-0.5, 1.5])
 NEIGHBOR_UM = 50
 MIN_TRIALS = 20
 MIN_RATE = 2  # spikes/s
+GAP_MIN_MS = 155  # gaps are 40-ms steps with less than 1 ms of jitter: >= 160 ms
+# Column prefix of the paired flashes in each version: the main one and the check.
+GAP_RULES = {"gaps >= 160 ms": "", "check, all gaps": "all_"}
 N_BOOT = 1000
 DAY_BINS = np.array([1, 4, 8, 15, 29, 71])
 CLASSES = ("excited", "suppressed", "none")
@@ -158,8 +167,12 @@ def acg(spikes: np.ndarray) -> np.ndarray:
     return np.diff(total)
 
 
-def paired_flash_times(trials: pd.DataFrame):
-    """In-port flash, after-exit flash and first flash of each completed trial with both."""
+def paired_flash_times(trials: pd.DataFrame, all_gaps: bool = False):
+    """In-port flash, post-exit flash and first flash of each completed trial with both.
+
+    Both have a gap of `GAP_MIN_MS` or more, so the first flash of a train is
+    out; `all_gaps`: every flash.
+    """
     done = trials[(trials["early_withdrawal"] == 0) & trials["response"].isin((-1, 1))]
     port, move, first = [], [], []
     for flashes, entry, leave, response in zip(
@@ -172,16 +185,19 @@ def paired_flash_times(trials: pd.DataFrame):
         f = np.asarray(flashes, float)
         if not len(f) or not np.isfinite([entry, leave, response]).all():
             continue
+        first_flash = f[0]
+        if not all_gaps:
+            f = f[np.diff(f, prepend=np.nan) * 1000 >= GAP_MIN_MS]
         inside = f[(f + MOV_EDGES[0] >= entry) & (f + MOV_EDGES[-1] <= leave)]
         outside = f[(f + MOV_EDGES[0] >= leave) & (f + MOV_EDGES[-1] <= response)]
         if len(inside) and len(outside):
             port.append(inside[-1])
             move.append(outside[0])
-            first.append(f[0])
+            first.append(first_flash)
     return np.array(port), np.array(move), np.array(first)
 
 
-@cached(version="v1")
+@cached(version="v2")
 def session_units(subject: str, session: str) -> pd.DataFrame:
     """Per unit: class, first-flash counts, ACG halves and paired flash counts."""
     from labdata_plugin.schema import StimulusResponse
@@ -227,24 +243,24 @@ def session_units(subject: str, session: str) -> pd.DataFrame:
     )
     try:
         trials = build_trial_table(subject, session, include_frames=False)
-        port_t, move_t, first_t = paired_flash_times(trials)
     except ValueError as err:
         print(f"{subject} {session}: no trial table ({err})")
-        port_t = move_t = first_t = np.empty(0)
-    rows["n_paired"] = len(port_t)
-    if len(port_t):
-        rows["port"] = objects(
-            [counts(s, port_t, MOV_EDGES).astype(np.int32) for s in spikes]
-        )
-        rows["move"] = objects(
-            [counts(s, move_t, MOV_EDGES).astype(np.int32) for s in spikes]
-        )
-        rows["mov_mean"] = objects(
-            [counts(s, first_t, MEAN_RATE_S)[:, 0] for s in spikes]
-        )
-    else:
-        for column in ("port", "move", "mov_mean"):
-            rows[column] = objects([None] * n)
+        trials = None
+    for prefix in GAP_RULES.values():
+        times = [np.empty(0)] * 3
+        if trials is not None:
+            times = paired_flash_times(trials, all_gaps=prefix == "all_")
+        port_t, move_t, first_t = times
+        rows[prefix + "n_paired"] = len(port_t)
+        if len(port_t):
+            port = [counts(s, port_t, MOV_EDGES).astype(np.int32) for s in spikes]
+            move = [counts(s, move_t, MOV_EDGES).astype(np.int32) for s in spikes]
+            mean = [counts(s, first_t, MEAN_RATE_S)[:, 0] for s in spikes]
+        else:
+            port = move = mean = [None] * n
+        rows[prefix + "port"] = objects(port)
+        rows[prefix + "move"] = objects(move)
+        rows[prefix + "mov_mean"] = objects(mean)
     return rows
 
 
@@ -415,16 +431,20 @@ def track_class(ffs) -> str:
     )
 
 
-def exit_changes(good: dict, rng) -> tuple[pd.DataFrame, pd.DataFrame]:
+def exit_changes(
+    good: dict, rng, prefix: str = ""
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The post-exit change of each unit in each session, and with all sessions pooled.
 
+    `prefix`: the flashes (`GAP_RULES`).
     One row for each baseline (`own`: the 40 ms before each flash) and group:
     "all", and the class of the track (for the printed check).
     """
     sessions, units = [], []
-    columns = ["port", "move", "mov_mean"]
+    columns = [prefix + c for c in ("port", "move", "mov_mean")]
+    n_paired = prefix + "n_paired"
     for mouse, table in good.items():
-        for track, g in table[table["n_paired"] >= MIN_TRIALS].groupby("track"):
+        for track, g in table[table[n_paired] >= MIN_TRIALS].groupby("track"):
             g = g.sort_values("day")
             pooled = [np.concatenate(list(g[c])) for c in columns]
             if pooled[2].mean() / np.ptp(MEAN_RATE_S) < MIN_RATE:
@@ -449,7 +469,7 @@ def exit_changes(good: dict, rng) -> tuple[pd.DataFrame, pd.DataFrame]:
                         n_sessions=len(g), change=modulation(*pooled, group, own)
                     )
                     if len(g) >= 3 and group == "all" and not own:
-                        best = g.loc[g["n_paired"].idxmax()]
+                        best = g.loc[g[n_paired].idxmax()]
                         one = [best[k] for k in columns]
                         item.update(
                             ci=trial_boot(*pooled, group, rng),
@@ -569,6 +589,38 @@ def spearman_ci(x, y, tracks, rng) -> tuple[float, list[float]]:
         return spearmanr(x[i], y[i]).statistic
 
     return rho, track_boot(idx, tracks, rng, stat=stat)
+
+
+def exit_report(
+    good: dict, prefix: str, rng
+) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+    """The report of one set of flashes (`GAP_RULES`), and what the figures need."""
+    sessions, units = exit_changes(good, rng, prefix)
+    every = sessions[(sessions["group"] == "all") & ~sessions["own"]]
+    report = {"counts": {}}
+    for mouse, table in good.items():
+        n = table.groupby("session")[prefix + "n_paired"].first()
+        q = every[every["mouse"] == mouse]
+        report["counts"][mouse] = {
+            "trials_with_a_flash_pair": int(n.sum()),
+            "sessions_with_a_flash_pair": int((n > 0).sum()),
+            "sessions_used": int((n >= MIN_TRIALS).sum()),
+            "trials_used": int(n[n >= MIN_TRIALS].sum()),
+            "units": int(q["track"].nunique()),
+            "unit_sessions": len(q),
+        }
+    for group in ("all", *CLASSES[:2]):
+        rows = {}
+        for name, own in BASELINES.items():
+            q, u = (
+                t[(t["group"] == group) & (t["own"] == own)] for t in (sessions, units)
+            )
+            repeat, pairs = next_session(q, rng)
+            rows[name] = {"next_session": repeat, "change": change_summary(u)}
+            if group == "all" and not own:
+                drawn, single = pairs, u
+        report[group if group == "all" else f"check, {group}"] = rows
+    return report, drawn, single
 
 
 def day_bin_medians(table, value, rng):
@@ -878,7 +930,7 @@ def plot_tracking(data, tables, examples, breaks) -> dict:
     return report
 
 
-def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
+def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng, name: str) -> int:
     """Same unit against other unit, and the next-session ρ with each baseline."""
     with plt.rc_context(SLIDE_STYLE):
         fig, axes = plt.subplots(
@@ -888,7 +940,7 @@ def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
         other = other_unit(pairs, rng)
         lim = float(np.percentile(np.abs(pairs[["change", "later"]]), 98))
         past = int((pairs[["change", "later"]].abs() > lim).any(axis=1).sum())
-        for ax, later, color, name in (
+        for ax, later, color, label in (
             (axes[0], pairs["later"], SAME, "same unit"),
             (axes[1], other, "0.45", "other unit"),
         ):
@@ -912,11 +964,11 @@ def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
                 )
             ax.set(xlim=(-lim, lim), ylim=(-lim, lim), aspect="equal")
             ax.locator_params(nbins=5)
-            ax.set_title(name, color=color, pad=10)
+            ax.set_title(label, color=color, pad=10)
             ax.set_xlabel(
                 "post-exit change, one session\n(÷ mean rate; open: past the axis)"
             )
-            ax.set_ylabel(f"next session, {name}")
+            ax.set_ylabel(f"next session, {label}")
         ax = axes[2]
         ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=1)
         for k, report in enumerate(reports.values()):
@@ -947,11 +999,11 @@ def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
         )
         for tick, color in zip(ax.get_xticklabels(), (SAME, "0.45") * 2, strict=True):
             tick.set_color(color)
-        for x, name in zip(
+        for x, label in zip(
             (0.65, 3.05), ("pre-stimulus\nbaseline", "check: 40 ms\nbefore each flash")
         ):
-            ax.text(x, 1.02, name, ha="center", transform=ax.get_xaxis_transform())
-        ax.set(xlim=(-0.4, 4.1), ylim=(-0.2, 1))
+            ax.text(x, 1.02, label, ha="center", transform=ax.get_xaxis_transform())
+        ax.set(xlim=(-0.4, 4.1), ylim=(-0.3, 1))
         ax.set_ylabel("correlation with the next session (ρ)")
         for mouse, y in zip(MICE, (0.93, 0.84)):
             ax.plot(1.0, y, MARKERS[mouse], color="white", mec=SAME, mew=1.6, ms=6)
@@ -959,7 +1011,7 @@ def plot_exit_change(reports: dict, pairs: pd.DataFrame, rng) -> int:
         label_panels(axes, x=-0.2, y=1.1, size=16)
         for suffix in (".png", ".svg"):
             fig.savefig(
-                Path("figures/unit_tracking/exit_change").with_suffix(suffix), dpi=200
+                Path("figures/unit_tracking", name).with_suffix(suffix), dpi=200
             )
         plt.close(fig)
     return past
@@ -987,7 +1039,7 @@ def similarity_by_days(table: pd.DataFrame, rng) -> dict:
     return {"each mouse": bins, "both mice": both}
 
 
-def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
+def plot_responses(tables, units: pd.DataFrame, rng, name: str) -> dict:
     report = {}
     same, near, own = (
         pd.concat([t[name].assign(mouse=m) for m, t in tables.items()])
@@ -999,12 +1051,12 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
         fig.subplots_adjust(wspace=0.28)
         ax = axes[0]
         stats = {}
-        for name, table, color in (
+        for pair, table, color in (
             ("same unit", same, SAME),
             ("neighbor", near, "0.55"),
         ):
-            stats[name] = similarity_by_days(table[table["active"]], rng)
-            for mouse, bins in stats[name]["each mouse"].items():
+            stats[pair] = similarity_by_days(table[table["active"]], rng)
+            for mouse, bins in stats[pair]["each mouse"].items():
                 b = list(bins.values())
                 x = [v["days_median"] for v in b]
                 ax.plot(x, [v["median"] for v in b], color=color, lw=1, alpha=0.5)
@@ -1015,7 +1067,7 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
                     median_marker(
                         ax, v["days_median"], v["median"], MARKERS[mouse], color, size=5
                     )
-            for v in stats[name]["both mice"].values():
+            for v in stats[pair]["both mice"].values():
                 ax.errorbar(
                     v["days"],
                     v["mean_of_mice"],
@@ -1075,8 +1127,10 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
 
         ax = axes[1]
         followed = units[units["ci"].notna()]
+        # A mouse with no unit in 3 or more sessions is left out.
+        mice = [m for m in MICE if (followed["mouse"] == m).any()]
         start, ticks = 0, []
-        for mouse in MICE:
+        for mouse in mice:
             q = followed[followed["mouse"] == mouse].sort_values("change")
             x = start + np.arange(len(q))
             ax.vlines(x + 0.35, *np.stack(q["one_ci"]).T, color="0.8", lw=1, zorder=1)
@@ -1087,6 +1141,10 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
             start = x[-1] + 14
         ci, one = np.stack(followed["ci"]), np.stack(followed["one_ci"])
         low, high = np.percentile(ci, [0.5, 99.5])
+        low, high = (
+            min(low, followed["change"].min()),
+            max(high, followed["change"].max()),
+        )
         low, high = low - 0.05 * (high - low), high + 0.05 * (high - low)
         ax.axhline(0, color=REFERENCE_COLOR, ls="--", lw=0.8)
         ax.set_ylim(low, high)
@@ -1113,7 +1171,7 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
                     "above 0": int((c[:, 0] > 0).sum()),
                     "below 0": int((c[:, 1] < 0).sum()),
                 }
-                for m in MICE
+                for m in mice
                 for c in [np.stack(followed.loc[followed["mouse"] == m, column])]
             }
             for name, column in (
@@ -1132,9 +1190,9 @@ def plot_responses(tables, units: pd.DataFrame, rng) -> dict:
         }
         label_panels(axes, x=-0.12, y=1.03)
         fig.savefig(
-            Path("figures/unit_tracking/responses.png"), dpi=150, bbox_inches="tight"
+            Path("figures/unit_tracking", f"{name}.png"), dpi=150, bbox_inches="tight"
         )
-        print(save_figure(fig, OUT / "responses"))
+        print(save_figure(fig, OUT / name))
     return report
 
 
@@ -1195,23 +1253,21 @@ def main() -> None:
         "examples": {k: int(v) for k, v in examples.items()},
     }
     report["tracking"] = plot_tracking(data, tables, examples, breaks)
-    sessions, units = exit_changes({m: t["good"] for m, t in tables.items()}, rng)
-    report["exit_change"] = {}
-    for group in ("all", *CLASSES[:2]):
-        rows = {}
-        for name, own in BASELINES.items():
-            q, u = (
-                t[(t["group"] == group) & (t["own"] == own)] for t in (sessions, units)
-            )
-            repeat, pairs = next_session(q, rng)
-            rows[name] = {"next_session": repeat, "change": change_summary(u)}
-            if group == "all" and not own:
-                drawn, single = pairs, u
-        report["exit_change" if group == "all" else f"check, {group}"] = rows
-    report["pairs_past_axes"] = plot_exit_change(
-        {k: v["next_session"] for k, v in report["exit_change"].items()}, drawn, rng
-    )
-    report["responses"] = plot_responses(tables, single, rng)
+    good = {m: t["good"] for m, t in tables.items()}
+    report["exit_change"], report["responses"] = {}, {}
+    for rule, prefix in GAP_RULES.items():
+        exit_, drawn, single = exit_report(good, prefix, rng)
+        end = "_all_gaps" if prefix else ""
+        exit_["pairs_past_axes"] = plot_exit_change(
+            {k: v["next_session"] for k, v in exit_["all"].items()},
+            drawn,
+            rng,
+            f"exit_change{end}",
+        )
+        report["exit_change"][rule] = exit_
+        report["responses"][rule] = plot_responses(
+            tables, single, rng, f"responses{end}"
+        )
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "report.json").write_text(json.dumps(report, indent=1, default=float))
     print(json.dumps(report, indent=1, default=float))
