@@ -1312,7 +1312,8 @@ def main() -> None:
     report["check, gaps >= 80 ms"] = reports["movement_gaps_80"]
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "movement.json").write_text(json.dumps(report, indent=1, default=float))
-    print("written")
+    for rule, r in reports.items():
+        print(rule, json.dumps(r["counts"], indent=1))
 
 
 if __name__ == "__main__":
