@@ -18,7 +18,7 @@ log likelihood minus that of the model, ÷ spikes ÷ ln 2, for each unit.
 Sampling unit: the mouse (units averaged in each mouse; mean of the 4 mouse
 means ± SEM between mice).
 
-    uv run python -m thesis.ephys.analyses.glm.ifi_scale_report STEP FITS_DIR OUT_DIR
+    uv run python -m thesis.ephys.analyses.glm.ifi_scale_report {free,lags,depression,profile} FITS_DIR OUT_DIR
 """
 
 from __future__ import annotations
@@ -337,9 +337,65 @@ def figure(step, data, output: Path) -> None:
             fig.savefig(output / f"{step}.{end}", dpi=150)
 
 
+def profile(fits: Path, output: Path) -> dict:
+    """The held-out profile over (U, tau): bits/spike minus the best grid point.
+
+    All fitted units; summed over units and folds in each session; mean of the
+    4 mice. The selected point of each fold uses the training objective.
+    """
+    values, best = [], {}
+    for name in SESSIONS:
+        run = pickle.loads((fits / f"{name}_depression.pkl").read_bytes())
+        grid = run["depression_grid"]
+        spikes = sum(t["spikes"] for r in run["depression"] for t in r["test"].values())
+        points = sorted(grid)
+        ll = np.array([sum(v[1] for r in grid[k] for v in r.values()) for k in points])
+        values.append((ll - ll.max()) / spikes / np.log(2))
+        best[name[:6]] = points[int(ll.argmax())]
+    us = sorted({k[0] for k in points})
+    taus = sorted({k[1] for k in points})
+    table = np.full((len(values), len(us), len(taus)), np.nan)
+    for m, v in enumerate(values):
+        for k, (u, tau) in enumerate(points):
+            table[m, us.index(u), taus.index(tau)] = v[k]
+    mean = table.mean(0)
+    style = {**FIGURE_STYLE, "font.size": 13, "axes.labelsize": 13}
+    with plt.rc_context(style):
+        fig, axis = plt.subplots(figsize=(6.4, 4.6))
+        fig.subplots_adjust(left=0.14, right=0.88, bottom=0.15, top=0.92)
+        image = axis.imshow(mean * 1e3, origin="lower", aspect="auto", cmap="viridis_r")
+        for i in range(len(us)):
+            for j in range(len(taus)):
+                axis.text(j, i, f"{mean[i, j] * 1e3:.1f}", ha="center", va="center", fontsize=10,
+                          color="white" if mean[i, j] < mean.min() / 2 else "black")  # fmt: skip
+        axis.set_xticks(range(len(taus)), [f"{t * 1000:.0f}" for t in taus])
+        axis.set_yticks(range(len(us)), [f"{u:g}" for u in us])
+        axis.set(
+            xlabel="recovery time constant τ (ms)", ylabel="fraction used per flash, U"
+        )
+        bar = fig.colorbar(image, ax=axis)
+        bar.set_label("held-out bits/spike × 1000\nminus the best point")
+        fig.text(0.14, 0.015, "Mean of 4 mice (each session summed over units and folds).",
+                 fontsize=10, color="0.3")  # fmt: skip
+        for end in ("svg", "png"):
+            fig.savefig(output / f"depression_profile.{end}", dpi=150)
+    return {
+        "u": us,
+        "tau_s": taus,
+        "mean_bits_minus_best": mean.round(6).tolist(),
+        "per_mouse": table.round(6).tolist(),
+        "best_held_out": {m: list(b) for m, b in best.items()},
+    }
+
+
 def main() -> None:
     step, fits, output = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     output.mkdir(parents=True, exist_ok=True)
+    if step == "profile":
+        result = profile(fits, output)
+        (output / "depression_profile.json").write_text(json.dumps(result, indent=1))
+        print(json.dumps(result, indent=1))
+        return
     data = load(step, fits)
     result = summary(step, data)
     (output / f"{step}.json").write_text(json.dumps(result, indent=1))
