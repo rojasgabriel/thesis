@@ -56,6 +56,10 @@ broadens over time; which spacing works better is an empirical question.
 M5_500_LOGxx against M5_500 is the effect of the spacing at the same kernel
 length.
 
+M5_FLASH15 (2026-12-23, `flash_bump_spacing.py`): M5 with 15 raised cosines in
+each flash kernel over the same 150 ms, 10.7 ms apart (M5: 8, 21.4 ms apart).
+Against M5 it is the effect of the spacing alone.
+
 M5_CHOICE_PRE (2026-12-10, asked by Anne Churchland): M5 with choice
 kernels that start at the beginning of the trial. Question: when
 a signal that differs between left and right choices can start before the
@@ -198,6 +202,7 @@ for _bases in (12, 16):
         "FLASH_BASES": _bases,
         "FLASH_LOG_STRETCH_S": 0.05,
     }
+MODELS["M5_FLASH15"] = {**MODELS["M5"], "MODEL": "M5_FLASH15", "FLASH_BASES": 15}
 MODELS["M5_CHOICE_PRE"] = {
     **MODELS["M5"],
     "MODEL": "M5_CHOICE_PRE",
