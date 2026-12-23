@@ -112,15 +112,6 @@ def main() -> None:
             [[u["trace", get(k)][0] for _, get in PERIODS.values()] for _, u in units]
         )
         traces -= prestim[:, None, None]
-        keep = np.isfinite(traces).all((1, 2)) & np.isfinite(prestim)
-        present = sorted(set(subjects[keep]))
-        if present != mice:
-            report["dropped"][label] = {
-                p: sorted(set(subjects[np.isfinite(traces[:, i]).all(1)]))
-                for i, p in enumerate(PERIODS)
-            }
-            continue
-        traces = traces[keep]
         # unit, period
         peak = (
             np.array(
@@ -128,9 +119,19 @@ def main() -> None:
                     [u["split-half peak", get(k)][0] for _, get in PERIODS.values()]
                     for _, u in units
                 ]
-            )[keep]
-            - prestim[keep, None]
+            )
+            - prestim[:, None]
         )
+        # a split-half peak is NaN when all flashes of the group come from one trial
+        keep = np.isfinite(traces).all((1, 2)) & np.isfinite(peak).all(1)
+        present = sorted(set(subjects[keep]))
+        if present != mice:
+            report["dropped"][label] = {
+                p: sorted(set(subjects[np.isfinite(traces[:, i]).all(1)]))
+                for i, p in enumerate(PERIODS)
+            }
+            continue
+        traces, peak = traces[keep], peak[keep]
         latency = CENTERS_MS[SEARCH][traces[..., SEARCH].argmax(-1)]
         sem = peak.std(0, ddof=1) / np.sqrt(len(peak))
         change = peak[:, 1] - peak[:, 0]

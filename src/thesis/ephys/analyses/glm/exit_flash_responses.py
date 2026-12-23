@@ -22,7 +22,10 @@ left out: the response to the flash before falls into their windows.
   the mean peak of `DRAWS` Poisson draws of the held-out model rate of the
   same bins, which carries the same noise bias). Values are divided by the
   mean observed rate of the unit over all valid bins. Latency: the peak bin of
-  the pooled mean trace.
+  the pooled mean trace. The rate before each flash, not the pre-stimulus
+  baseline (Gabriel, 2026-12-17), is used on purpose: the gain test (panel c)
+  needs the level before the flash and the peak above it as two measures. For
+  the first flash of a trial the rate before it is the pre-stimulus rate.
 - Gain test (panel c): for an after-exit group at a gap, the peak and the
   rate before the flash, each over the in-port value at the same gap. A pure
   gain on all activity puts the point on the identity line. The report says

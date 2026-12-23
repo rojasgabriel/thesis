@@ -37,8 +37,9 @@ gaps and between periods are paired: each unit has a value in each condition.
   before and the solid line is the flash. In the group with the longest gaps
   the flash comes at different times: the solid line is the shortest gap and
   the band goes to the longest one.
-- Measure in the output: the window peak of `peaks.py` (`peaks.window_peaks`,
-  since 2026-11-15; the largest bin before; spikes/s; baseline from the still
+- Measure in the output: the window peak of `peaks.py` (`peaks.window_peaks`:
+  the mean within ±10 ms of the largest 10-ms bin from 0 to 120 ms; since
+  2026-11-15; the largest bin before; spikes/s; baseline from the still
   rate before the flash; the model is measured in the window of the observed
   rate), for each gap group, in the port and after the exit,
   on the observed rate and the model rate, for the flash-excited units of

@@ -39,6 +39,11 @@ Measures:
   10-ms bin from 0 to 120 ms (`peaks.window_peak`), minus the -40 to 0 ms
   baseline of the same flash, divided by the mean rate (0.5 s before to
   1.5 s after each first flash, as `exit_flash_pairs.mean_rate`).
+  This is the check "40 ms before each flash", not the pre-stimulus baseline
+  (Gabriel, 2026-12-17): the question is whether the change of each unit is
+  stable across sessions, and the pre-stimulus baseline would add the higher
+  firing before post-exit flashes, which is common to the units of a session
+  and would raise the similarity of sessions.
   Movement modulation = after exit − in port. A deeper dip after the exit is
   negative.
 
