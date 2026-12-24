@@ -92,18 +92,44 @@ under real conditions. Kernels, heights, units and measures are those of the pla
 Its spikes depend on its own past spikes, so it also covers the history limit
 above. The figure shows this second simulation.
 
-Run (on Hodgkin, in a folder apart from the saved results; `--data` is the
-checkout with the saved windows, video features and unit cache):
+SECOND AMENDMENT, 2026-12-23, after all results and a review of them. No new fit.
 
-    THESIS_GLM_MODEL=M5_FLASH15 python -m thesis.ephys.analyses.glm.flash_bump_spacing \\
-        fit --session GRB068_20261123_161832 --data DATA --output OUT/gap_15 --gap-term
-    ... predict --session SESSION --data DATA --output OUT/gap_15
-    ... check --session SESSION --data DATA --output OUT/check --gap-term --saved SAVED
-    ... simulate --data DATA --output OUT/simulation_15 --gap-term
-    ... simulate --data DATA --output OUT/simulation_terms_15 --gap-term --saved SAVED
-    ... report --output OUT
+- The plan compares absolute errors, and that gave "explained" in-port. This
+  result is weak: the mean absolute error is exactly on the limit (halved), and
+  one mouse and one 10 ms bin decide. In a resampling of the flashes by the
+  reviewer (not in this module), both parts of the rule held in 31% of 5000
+  resamples (post-exit: 93%). The rule is now also applied to the signed mean
+  error, and the result is "unclear" if the two differ, as they do in-port.
+- Post-exit, the mean from 10 to 20 ms does not show if an error only moves to a
+  later time. The bins from 20 to 50 ms are added, with the mean absolute error
+  and the net error (signed mean) of the four bins from 10 to 50 ms. The
+  post-exit timing error counts as explained only if that mean absolute error is
+  halved too. The error at 30 to 40 ms is also given for each gap.
+- 15 bumps are closer and also narrower, so the comparison is one of kernel
+  resolution; it does not separate spacing and width.
 
-`THESIS_GLM_MODEL` sets the number of bumps: M5 (8) or M5_FLASH15 (15).
+Run (on Hodgkin, in a folder apart from the saved results). DATA is the checkout
+with the saved windows, video features and unit cache. SAVED has the saved fits
+with 8 bumps and the gap term. `THESIS_GLM_MODEL` sets the number of bumps. Give
+each command with a SESSION for each session of `SESSIONS`; `report` reads the
+names below OUT as they are here.
+
+    run() { THESIS_GLM_MODEL=$1 python -m \\
+        thesis.ephys.analyses.glm.flash_bump_spacing "${@:2}"; }
+
+    run M5 check --session SESSION --data DATA --output OUT/check/gap_8 --gap-term --saved SAVED
+    run M5 simulate --data DATA --output OUT/simulation_8 --gap-term
+    run M5_FLASH15 simulate --data DATA --output OUT/simulation_15 --gap-term
+    run M5 simulate --data DATA --output OUT/simulation_terms_8 --gap-term --saved SAVED
+    run M5_FLASH15 simulate --data DATA --output OUT/simulation_terms_15 --gap-term --saved SAVED
+    run M5_FLASH15 fit --session SESSION --data DATA --output OUT/gap_15 --gap-term
+    run M5_FLASH15 fit --session SESSION --data DATA --output OUT/no_gap_15
+    run M5_FLASH15 predict --session SESSION --data DATA --fits OUT/gap_15 --output OUT/traces/gap_15_SESSION.npz
+    run M5_FLASH15 predict --session SESSION --data DATA --fits OUT/no_gap_15 --output OUT/traces/no_gap_15_SESSION.npz
+    run M5 predict --session SESSION --data DATA --fits SAVED --output OUT/traces/gap_8_SESSION.npz
+    run M5 predict --session SESSION --data DATA --fits DATA/results/glm/models/M5 --output OUT/traces/no_gap_8_SESSION.npz
+    run M5 predict --session SESSION --data DATA --fits DATA/results/glm/models/M5_500_LOG16 --output OUT/traces/log_16_SESSION.npz
+    run M5 report --output OUT
 """
 
 from __future__ import annotations
@@ -276,7 +302,9 @@ def other_terms(prepared: dict, unit: dict, saved: Path, valid: np.ndarray):
     weights = np.mean(
         [f["coefficients"] for f in folds(saved)[unit["unit_id"]]["folds"]], 0
     )
-    keep = [i for i, n in enumerate(names) if not n.startswith(("flash_", "gain_"))]
+    # Older saved fits name the columns of the gap term `gain_`.
+    flash = ("flash_", "gap_", "gain_")
+    keep = [i for i, n in enumerate(names) if not n.startswith(flash)]
     design = np.load(saved / DESIGN, mmap_mode="r")
     drive = design[:, keep] @ weights[keep]
     history = dmat.build_unit_history(prepared["alignments"], unit["spike_times"])
@@ -432,6 +460,7 @@ def predict(name: str, fit_root: Path, unit_root: Path, output: Path | None = No
 
 CENTERS = LAGS_MS.reshape(-1, 10).mean(1) + 0.5
 PERIODS = ("in-port", "post-exit")
+STARTS = (10, 20, 30, 40)  # ms, the 10 ms bins from 10 to 50 ms
 
 
 def load(path: Path) -> tuple[np.ndarray, dict]:
@@ -461,7 +490,10 @@ def measures(x: np.ndarray) -> dict[str, np.ndarray]:
     return {
         "peak time, 10 ms bins": peak_time(x[:, :, -1], 10),
         "peak time, 5 ms bins": peak_time(x[:, :, -1], 5),
-        "10 to 20 ms": x[:, :, -1, (LAGS_MS >= 10) & (LAGS_MS < 20)].mean(-1),
+        **{
+            f"{t} to {t + 10} ms": ten[:, :, -1, CENTERS == t + 5][..., 0]
+            for t in STARTS
+        },
         "growth 80 to >=280 ms": size[:, :, -1] - size[:, :, 1],
         "peak height": window_peak(ten[:, :, -1], CENTERS),
     }
@@ -488,10 +520,16 @@ def summary(x: np.ndarray) -> dict:
 
 def verdict(eight: np.ndarray, fifteen: np.ndarray) -> str:
     """Apply the rule of the module docstring to the errors of the mice."""
-    a, b = np.abs(eight), np.abs(fifteen)
-    halved = int(b.mean() <= 0.5 * a.mean() + 1e-9)
-    smaller = int((b < a - 1e-9).sum() >= 3)
-    return ("not explained", "partly explained", "explained")[halved + smaller]
+    smaller = (np.abs(fifteen) < np.abs(eight) - 1e-9).sum() >= 3
+    results = []
+    for size in (lambda e: np.abs(e).mean(), lambda e: abs(e.mean())):
+        halved = size(fifteen) <= 0.5 * size(eight) + 1e-9
+        results.append(
+            ("not explained", "partly explained", "explained")[
+                int(halved) + int(smaller)
+            ]
+        )
+    return results[0] if results[0] == results[1] else "unclear"
 
 
 def self_check() -> None:
@@ -499,7 +537,7 @@ def self_check() -> None:
     errors = np.array([30.0, 10, -10, 10])
     assert verdict(errors, errors / -2) == "explained"
     assert verdict(errors, errors) == "not explained"
-    assert verdict(errors, np.array([0.0, 10, 10, 10])) == "partly explained"
+    assert verdict(errors, np.array([20.0, 0, 0, 10])) == "unclear"
     assert verdict(errors, errors * 0.9) == "partly explained"
     trace = np.exp(-0.5 * ((LAGS_MS + 0.5 - 33) / 4) ** 2)
     assert peak_time(trace, 10) == 35 and peak_time(trace, 5) == 32.5
@@ -521,6 +559,11 @@ def compare(observed: np.ndarray, models: dict[str, np.ndarray]) -> dict:
             for key, value in measures(x).items():
                 row[key] = summary(value[:, j])
                 row[f"error, {key}"] = summary(value[:, j] - seen[key][:, j])
+            late = np.stack(
+                [row[f"error, {t} to {t + 10} ms"]["values"] for t in STARTS]
+            )
+            row["mean absolute error, 10 to 50 ms"] = summary(np.abs(late).mean(0))
+            row["net error, 10 to 50 ms"] = summary(late.mean(0))
             row["trace error"] = summary(trace_error(x, observed)[:, j])
             row["peak time of the mean trace"] = float(peak_time(x.mean(0)[j, -1], 10))
     return out
@@ -571,6 +614,16 @@ def report(output: Path) -> None:
     result = {"mice": subjects}
     result["data"] = compare(observed, {n: x[..., 1] for n, x in mice.items()})
     show(result["data"])
+    print("\npost-exit error, 30 to 40 ms, for each gap (mean of the mice; each mouse)")
+    late = result["post-exit error, 30 to 40 ms, for each gap"] = {}
+    for name, x in mice.items():
+        error = binned(x[..., 1] - x[..., 0], 10)[:, 1][..., CENTERS == 35][..., 0]
+        late[name] = {
+            f"{40 * g} ms{' or more' * (g == GAPS[-1])}": summary(e)
+            for g, e in zip(GAPS, error.T, strict=True)
+        }
+        for gap, value in late[name].items():
+            print(f"  {name:10s} {gap:15s} {text(value)}")
     for form in ("gap", "no_gap"):
         if f"{form}_15" not in runs:
             continue
@@ -583,7 +636,22 @@ def report(output: Path) -> None:
                 np.array(result["data"][period][f"{form}_{n}"][key]["values"])
                 for n in (8, 15)
             )
-            line = f"{form}: {period}, {key}: {verdict(a, b)}"
+            answer = verdict(a, b)
+            if period == "post-exit":
+                old, new = (
+                    result["data"][period][f"{form}_{n}"][
+                        "mean absolute error, 10 to 50 ms"
+                    ]["mean"]
+                    for n in (8, 15)
+                )
+                if answer == "explained" and new > 0.5 * old:
+                    answer = (
+                        "the spacing causes most of the excess at 10 to 20 ms, but "
+                        "finer kernels leave a later excess, so the spacing alone "
+                        "does not explain the post-exit timing error"
+                    )
+            check = " (named check, does not decide)" * ("5 ms" in key)
+            line = f"{form}: {period}, {key}{check}: {answer}"
             result.setdefault("verdicts", []).append(line)
             print(line)
             for what, x, y in (("size", np.abs(a), np.abs(b)), ("signed", a, b)):
@@ -646,21 +714,19 @@ def report(output: Path) -> None:
 
 
 def draw(output: Path, subjects, mice: dict, simulation: dict, result: dict) -> None:
-    """a, d: traces after long gaps; b, e: the error of each mouse; c, f: simulation."""
+    """a, d: traces after long gaps; b, e: the error of each mouse; c, f: simulation.
+
+    b shows the absolute errors, as the rule uses them; e shows signed errors.
+    """
     looks = {8: dict(ls=(0, (3, 1.6)), lw=2.0), 15: dict(ls="-", lw=2.4)}
-    errors = {
-        0: ("error, peak time, 10 ms bins", "peak time,\nmodel − observed (ms)"),
-        1: (
-            "error, 10 to 20 ms",
-            "10 to 20 ms, model − observed\n(÷ mean firing rate)",
-        ),
-    }
+    windows = ("10 to 20 ms", "30 to 40 ms", "40 to 50 ms")
 
     def traces(axis, period, seen, models, count):
         axis.axhline(0, color="0.6", lw=0.8, zorder=0)
         axis.axvline(0, color=REFERENCE_COLOR, lw=1, ls="--", zorder=0)
         if period:
-            axis.axvspan(10, 20, color="0.9", lw=0, zorder=-1)
+            for low, high in ((10, 20), (30, 50)):
+                axis.axvspan(low, high, color="0.92", lw=0, zorder=-1)
         y = binned(seen[:, period, -1], 10)
         sem = y.std(0, ddof=1) / np.sqrt(count)
         axis.fill_between(
@@ -682,26 +748,42 @@ def draw(output: Path, subjects, mice: dict, simulation: dict, result: dict) -> 
 
     with plt.rc_context(SLIDE_STYLE):
         fig, grid = plt.subplots(
-            2, 3, figsize=(13, 8.2), width_ratios=(1.25, 0.8, 1.25), layout="constrained"
+            2, 3, figsize=(14, 8.2), width_ratios=(1.25, 1.1, 1.25), layout="constrained"
         )  # fmt: skip
         for j, (row, period) in enumerate(zip(grid, PERIODS, strict=True)):
             data = {n: mice[f"gap_{n}"][..., 1] for n in (8, 15)}
             traces(row[0], j, mice["gap_8"][..., 0], data, len(subjects))
             row[0].set_title(f"{period} flashes, gap ≥280 ms")
-            key, label = errors[j]
-            values = [result["data"][period][f"gap_{n}"][key] for n in (8, 15)]
             row[1].axhline(0, color="0.6", lw=0.8, zorder=0)
+            part = [result["data"][period][f"gap_{n}"] for n in (8, 15)]
+            if j:
+                values = [
+                    np.array(r[f"error, {w}"]["values"]) for w in windows for r in part
+                ]
+                gap = np.full(len(subjects), np.nan)  # no line from window to window
+                values = [*values[:2], gap, *values[2:4], gap, *values[4:]]
+                row[1].set_ylabel("model − observed\n(÷ mean firing rate)")
+                for i, w in enumerate(windows):
+                    row[1].text(3 * i + 0.5, 0.99, w.replace(" to ", " to\n"), color="0.4",
+                                ha="center", va="top", fontsize=12,
+                                transform=row[1].get_xaxis_transform())  # fmt: skip
+            else:
+                key = "error, peak time, 10 ms bins"
+                values = [np.abs(r[key]["values"]) for r in part]
+                row[1].set_ylabel(
+                    "size of the peak time error,\n|model − observed| (ms)"
+                )
+            stats = [summary(v) for v in values]
             mouse_effects(
                 row[1],
-                [v["values"] for v in values],
+                values,
                 subjects,
                 color=MODEL_COLOR,
-                intervals=[
-                    (v["mean"] - v["sem"], v["mean"] + v["sem"]) for v in values
-                ],
+                intervals=[(v["mean"] - v["sem"], v["mean"] + v["sem"]) for v in stats],
             )
-            row[1].set_xticks([0, 1], ["8 bumps", "15 bumps"])
-            row[1].set_ylabel(label)
+            ticks = [i for i in range(len(values)) if i % 3 < 2]
+            row[1].set_xticks(ticks, ["8", "15"] * (len(ticks) // 2))
+            row[1].set_xlabel("number of flash bumps")
             row[1].set_title("error of each mouse")
             made = {n: simulation[n][..., 1] for n in (8, 15)}
             traces(row[2], j, simulation[8][..., 0], made, len(simulation[8]))
@@ -711,21 +793,28 @@ def draw(output: Path, subjects, mice: dict, simulation: dict, result: dict) -> 
                           fontsize=17)  # fmt: skip
         labels = (
             ("observed", OBSERVED_COLOR, dict(lw=2.4)),
-            ("model, 8 bumps", MODEL_COLOR, looks[8]),
-            ("model, 15 bumps", MODEL_COLOR, looks[15]),
+            ("model with gap term,", MODEL_COLOR, None),
+            ("8 bumps", MODEL_COLOR, looks[8]),
+            ("15 bumps", MODEL_COLOR, looks[15]),
         )
         a, d = grid[0, 0], grid[1, 0]
-        for axis, room in ((a, 1.35), (d, 1.1)):  # room for the labels over the data
+        for axis, room in (
+            (a, 1.45),
+            (d, 1.12),
+            (grid[1, 1], 1.18),
+        ):  # room for the labels over the data
             low, high = axis.get_ylim()
             axis.set_ylim(low, low + room * (high - low))
         for i, (name, color, look) in enumerate(labels):
             y = 0.96 - 0.075 * i
-            a.plot([0.53, 0.6], [y, y], color=color, transform=a.transAxes, **look)
-            a.text(0.62, y, name, color=color, va="center", transform=a.transAxes)
+            if look:
+                a.plot([0.41, 0.48], [y, y], color=color, transform=a.transAxes, **look)
+            a.text(0.5, y, name, color=color, va="center", transform=a.transAxes)
         a.text(50, 0.06, "peak times", color="0.4", va="center",
                transform=a.get_xaxis_transform())  # fmt: skip
-        d.text(22, 0.98, "10 to 20 ms", color="0.4", va="top",
-               transform=d.get_xaxis_transform())  # fmt: skip
+        for at, name in ((15, "10 to 20 ms"), (40, "30 to 50 ms")):
+            d.text(at, 0.98, name.replace(" to ", " to\n"), color="0.4", va="top",
+                   ha="center", fontsize=12, transform=d.get_xaxis_transform())  # fmt: skip
         for end in ("svg", "png"):
             fig.savefig(output / f"flash_bump_spacing.{end}", dpi=150)
         plt.close(fig)
@@ -737,7 +826,9 @@ def main() -> None:
         "step", choices=("fit", "check", "simulate", "predict", "report")
     )
     parser.add_argument("--session", choices=SESSIONS)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--output", type=Path, required=True, help="a folder; predict: the .npz file"
+    )
     parser.add_argument("--data", type=Path, default=Path("."))
     parser.add_argument("--saved", type=Path, help="the folder of saved fits, 8 bumps")
     parser.add_argument("--fits", type=Path, help="predict: the folder of the fits")
@@ -745,6 +836,11 @@ def main() -> None:
     parser.add_argument("--units", type=int, nargs="*", help="fit: only these units")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
+    needs = {"fit": ["session"], "check": ["session", "saved"]}
+    needs["predict"] = ["session", "fits"]
+    for name in needs.get(args.step, []):
+        if getattr(args, name) is None:
+            parser.error(f"{args.step} needs --{name}")
     print(f"{__file__}, {dmat.MODEL}, {dmat.FLASH_BASES} flash bumps", flush=True)
     if args.step == "report":
         report(args.output)
